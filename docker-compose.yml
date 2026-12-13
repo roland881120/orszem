@@ -1,0 +1,24 @@
+# Őrszem – telepítés a QNAP Container Station felületén (SSH nélkül)
+# Container Station → Alkalmazások → Létrehozás → ezt a szöveget illeszd be.
+# CSERÉLD KI: SAJAT-GITHUB-NEV → a saját GitHub-felhasználóneved (kisbetűvel).
+services:
+  orszem:
+    image: ghcr.io/SAJAT-GITHUB-NEV/orszem:latest
+    container_name: orszem
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - /share/Container/orszem/config:/config
+      - /share/Container/orszem/data:/data
+    environment:
+      - TZ=Europe/Budapest
+    mem_limit: 750m
+    memswap_limit: 750m
+    cpus: 2.0
+    cpu_shares: 512
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

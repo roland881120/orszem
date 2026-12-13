@@ -1,0 +1,33 @@
+# Őrszem – KÍSÉRLETI változat az RK3566 NPU (hardveres MI-gyorsító) kipróbálásához.
+# Ugyanaz, mint a fő docker-compose.yml, csak átadja a konténernek az NPU-eszközt.
+#
+# Kipróbálás: Container Station → az „orszem” alkalmazás → Szerkesztés → ezt a szöveget illeszd be
+# (SAJAT-GITHUB-NEV cseréjével) → Frissítés. Majd admin → Rendszer → NPU kártya.
+#
+# HA A KONTÉNER NEM INDUL („no such file or directory”, „error gathering device information”):
+# a QTS nem ad ilyen eszközt – állítsd vissza a fő docker-compose.yml szövegét. Semmi nem sérül.
+# Ha elindul, de az admin „CPU (tflite)” detektort mutat: az NPU-t a QTS nem engedi használni
+# (pl. a QuMagie / AI Core tartja); a rendszer ilyenkor magától a processzort használja.
+services:
+  orszem:
+    image: ghcr.io/SAJAT-GITHUB-NEV/orszem:latest
+    container_name: orszem
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - /share/Container/orszem/config:/config
+      - /share/Container/orszem/data:/data
+    devices:
+      - /dev/dri:/dev/dri
+    environment:
+      - TZ=Europe/Budapest
+    mem_limit: 750m
+    memswap_limit: 750m
+    cpus: 2.0
+    cpu_shares: 512
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

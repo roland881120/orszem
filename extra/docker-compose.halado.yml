@@ -1,0 +1,24 @@
+# Haladó: helyi építés SSH-n (GitHub nélkül) + opcionális go2rtc RTSP-újrasugárzó.
+# cd /share/Container/orszem-forras && docker compose -f extra/docker-compose.halado.yml up -d --build
+services:
+  orszem:
+    build: ..
+    image: orszem:local
+    container_name: orszem
+    restart: unless-stopped
+    ports: ["8080:8080"]
+    volumes:
+      - /share/Container/orszem/config:/config
+      - /share/Container/orszem/data:/data
+    mem_limit: 750m
+    memswap_limit: 750m
+    cpus: 2.0
+    cpu_shares: 512
+  # Ha élő RTSP-továbbítást is szeretnél (VLC, más NVR), és a kamerához csak egy kapcsolat menjen:
+  # go2rtc:
+  #   image: alexxit/go2rtc:latest
+  #   restart: unless-stopped
+  #   env_file: ../.env
+  #   volumes: ["./go2rtc/go2rtc.yaml:/config/go2rtc.yaml:ro"]
+  #   ports: ["1984:1984", "8554:8554"]
+  #   mem_limit: 96m

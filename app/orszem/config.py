@@ -1,0 +1,483 @@
+"""Konfiguráció betöltése: YAML + ${KÖRNYEZETI_VÁLTOZÓ} behelyettesítés + alapértékek."""
+from __future__ import annotations
+
+import copy
+import os
+import re
+from typing import Any
+
+import yaml
+
+DEFAULTS: dict[str, Any] = {
+    "timezone": "Europe/Budapest",
+    "data_dir": "/data",
+    "models_dir": "/app/models",
+    "log_level": "INFO",
+    "camera": {
+        "name": "",
+        "ip": "",                      # ha meg van adva, az RTSP-címeket a rendszer építi fel
+        "port": 554,
+        "username": "",                # kamerafiók (a titkok.yml-ből jön)
+        "password": "",
+        "stream_main": "stream1",
+        "stream_sub": "stream2",
+        "sub_stream": "",              # kézi RTSP-cím (felülírja az ip-alapút)
+        "main_stream": "",
+        "use_main_stream": True,       # HD kulcsképek arc/rendszám felismeréshez + klipek
+        "idle_fps": 2.0,               # mozgásfigyelés üresjáratban
+        "active_fps": 4.0,             # objektumdetektálás aktivitás közben
+        "rtsp_transport": "tcp",
+        "stream_down_alert_minutes": 10,
+        "scene_check_minutes": 10,     # kamera elmozdulás (PTZ) figyelése
+    },
+    "clips": {"enabled": True, "pre_seconds": 4, "max_seconds": 90},
+    "masks": [],
+    "zones": [],
+    "motion": {
+        "threshold": 25,
+        "min_area_ratio": 0.002,
+        "global_change_ratio": 0.55,   # e fölött fényváltozás / IR-váltás, nem mozgás
+        "hold_seconds": 4.0,
+    },
+    "detection": {
+        "backend": "auto",             # auto (NPU, ha elérhető, különben tflite) | tflite | onnx_yolo | rknn
+        "model_path": "/app/models/ssdlite_mobiledet_coco_qat_postprocess.tflite",
+        "rknn_model_path": "/app/models/extra/yolov8n_rk3566.rknn",   # a képépítés készíti (ha sikerül)
+        "rknn_input_size": 320,
+        "labels_path": "/app/models/coco_labels.txt",
+        "input_size": 320,             # onnx_yolo / rknn esetén
+        "threads": 2,
+        "min_score": 0.45,
+        "confirm_score": 0.62,
+        "confirm_hits": 3,
+        "objects": ["person", "car", "truck", "bus", "motorcycle", "bicycle", "dog", "cat"],
+        "min_area": {"person": 0.0012, "car": 0.004, "truck": 0.006, "bus": 0.006,
+                     "motorcycle": 0.002, "bicycle": 0.0015, "dog": 0.0008, "cat": 0.0006},
+        "max_area": 0.6,
+        "refresh_seconds": 60,         # parkoló járművek periodikus ellenőrzése
+    },
+    "tracker": {
+        "iou_threshold": 0.25,
+        "max_lost_seconds": 4.0,
+        "stationary_seconds": 8.0,
+        "stationary_motion": 0.015,
+        "parked_seconds": 60.0,
+    },
+    "events": {
+        "quiet_seconds": 15,
+        "max_duration_seconds": 600,
+        "night_hours": [22, 6],
+        "snapshot_interval_seconds": 4,
+        "max_snapshots": 10,
+        "repeat_window_minutes": 30,
+        "repeat_count": 3,
+        "package_min_area_ratio": 0.08,
+        "log_animals": True,
+        "priority_rules": {
+            "known_person": 0,
+            "unknown_person": 2,
+            "vehicle_arrival_known": 0,
+            "vehicle_arrival_unknown": 2,
+            "vehicle_departure": 1,
+            "package": 2,
+            "loitering": 3,
+            "restricted_zone": 3,
+            "night_bonus": 1,
+            "animal": 0,
+            "passing": 0,
+            "repeat_pass": 2,
+        },
+    },
+    "faces": {
+        "enabled": True,
+        "detector_model": "/app/models/face_detection_yunet_2023mar.onnx",
+        "recognizer_model": "/app/models/face_recognition_sface_2021dec.onnx",
+        "known_dir": "/config/known_faces",
+        "threshold": 0.40,
+        "min_face_px": 36,
+        "score_threshold": 0.8,
+    },
+    "plates": {
+        "enabled": True,
+        "detector_model": "yolo-v9-t-384-license-plate-end2end",
+        "ocr_model": "cct-xs-v2-global-model",
+        "min_confidence": 0.6,
+        "max_edit_distance": 1,
+        "known": {},
+    },
+    "llm": {
+        "provider": "cloudflare",      # cloudflare | gemini | none
+        "cloudflare_account_id": "",
+        "cloudflare_api_token": "",
+        "model": "@cf/google/gemma-4-26b-a4b-it",
+        "fallback_models": ["@cf/meta/llama-4-scout-17b-16e-instruct"],
+        "neurons_per_m_input": 9091,
+        "neurons_per_m_output": 27273,
+        "daily_neuron_budget": 8500,
+        "gemini_api_key": "",
+        "gemini_model": "gemini-2.5-flash-lite",
+        "max_images": 3,
+        "image_max_side": 768,
+        "redact_faces": True,
+        "redact_plates": True,
+        "timeout_seconds": 45,
+        "extra_body": {"chat_template_kwargs": {"enable_thinking": False}},
+        "min_priority": 1,
+    },
+    "email": {
+        "enabled": True,
+        "smtp_host": "smtp.gmail.com",
+        "smtp_port": 587,
+        "security": "starttls",        # starttls | ssl | none
+        "username": "",
+        "password": "",
+        "from_addr": "",
+        "to_addrs": [],
+        "subject_prefix": "Intelligens kameraértesítés",
+        "min_priority": 2,
+        "max_attachments": 4,
+        "max_per_hour": 12,
+        "cooldown_seconds": 120,
+    },
+    "hazards": {
+        "fire": {
+            "enabled": True,
+            "backend": "auto",            # auto (modell, ha van) | heuristic | model (YOLO ONNX, smoke/fire)
+            "model_path": "/config/fire_smoke.onnx",       # saját modell (elsőbbséget élvez)
+            "builtin_model_path": "/app/models/extra/fire_smoke.onnx",   # a képépítés készíti
+            "model_labels": ["smoke", "fire"],
+            "input_size": 416,
+            "model_min_score": 0.35,
+            "interval_seconds": 4,
+            "confirm_checks": 3,          # ennyi egymást követő ellenőrzésen kell látszania
+            "min_area_ratio": 0.0015,
+            "min_flicker": 0.25,
+            "smoke_heuristic": True,
+            "smoke_min_area_ratio": 0.01,
+            "cooldown_minutes": 10,
+        },
+        "behavior": {"fall": True, "fight": True, "weapon": True, "fall_seconds": 6},
+        "verify_with_llm": True,          # felhős képi megerősítés a riasztás előtt
+        "notify_unverified": True,        # ha nincs ellenőrzés (nincs keret/hálózat): „nem megerősített” riasztás
+    },
+    "audio": {
+        # Hangfelismerés a kamera mikrofonjából (YAMNet, helyben). Hang NEM kerül rögzítésre,
+        # csak a felismert hangtípus (pl. „üvegtörés”) és a megbízhatósága.
+        "enabled": True,
+        "model_path": "/app/models/yamnet.tflite",
+        "labels_path": "",                # üres = a csomagba épített AudioSet osztálylista
+        "gate_dbfs": -50,                 # ennél halkabb hangra nem fut a modell (CPU-kímélés)
+        "hop_seconds": 1.0,
+        "threads": 1,
+        "events": {
+            "smoke_alarm": {"enabled": True, "min_score": 0.30, "hits": 3, "window": 8, "priority": 3, "cooldown_minutes": 10},
+            "glass_break": {"enabled": True, "min_score": 0.35, "hits": 1, "window": 2, "priority": 3, "cooldown_minutes": 5},
+            "scream": {"enabled": True, "min_score": 0.45, "hits": 2, "window": 5, "priority": 2, "cooldown_minutes": 5},
+            "gunshot": {"enabled": True, "min_score": 0.45, "hits": 1, "window": 2, "priority": 3, "cooldown_minutes": 5},
+            "car_alarm": {"enabled": True, "min_score": 0.35, "hits": 3, "window": 10, "priority": 2, "cooldown_minutes": 15},
+            "dog_bark": {"enabled": True, "min_score": 0.50, "hits": 2, "window": 6, "priority": 0, "cooldown_minutes": 2},
+        },
+    },
+    "presence": {
+        # Otthon/távol mód: a háztartás telefonjainak jelenléte a Wi-Fi hálózaton.
+        "enabled": False,
+        "mode": "auto",                   # auto | home (kézi: otthon) | away (kézi: távol)
+        "devices": [],                    # [{name: "Roland iPhone", ip: "192.168.1.23"}]
+        "ports": [62078],                 # iPhone (iOS) hálózati szolgáltatásportja
+        "interval_seconds": 60,
+        "away_after_minutes": 20,         # ennyi ideig nem látott telefon = távol (az iPhone alvás közben ritkán válaszol)
+        "home_min_priority": 3,           # otthon csak ettől a prioritástól megy e-mail (veszélyjelzés mindig)
+    },
+    "linking": {"enabled": True, "window_seconds": 180},   # két kamera eseményeinek összekötése
+    "learning": {"enabled": True, "radius": 0.05, "min_marks": 2, "boring_min": 3, "boring_days": 60},
+    "search": {"use_llm": True},          # természetes nyelvű keresés: felhős értelmezés, ha a helyi nem elég
+    "digest": {"enabled": True, "time": "20:30", "use_llm": True},
+    "storage": {"retention_days": 30, "max_gb": 20, "jpeg_quality": 82},
+    "web": {"enabled": True, "port": 8080, "username": "", "password": "", "public_url": ""},
+    "resources": {"memory_soft_limit_mb": 600},
+}
+
+_ENV_RE = re.compile(r"\$\{([A-Z0-9_]+)(?::-([^}]*))?\}")
+
+
+def _subst(value: Any) -> Any:
+    if isinstance(value, str):
+        return _ENV_RE.sub(lambda m: os.environ.get(m.group(1), m.group(2) or ""), value)
+    if isinstance(value, list):
+        return [_subst(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _subst(v) for k, v in value.items()}
+    return value
+
+
+def _merge(base: dict, over: dict) -> dict:
+    out = copy.deepcopy(base)
+    for k, v in (over or {}).items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict) and k not in ("known",):
+            out[k] = _merge(out[k], v)
+        else:
+            out[k] = copy.deepcopy(v)
+    return out
+
+
+OVERLAY_NAME = "beallitasok.yml"
+OVERLAY_HEADER = ("# Ezt a fájlt az Őrszem admin felülete írja. A config.yml értékeit írja felül.\n"
+                  "# Kézzel is szerkeszthető, de a felület mentéskor újraírja.\n")
+# az admin felületről állítható szekciók és kulcsok (minden más csak config.yml-ben)
+OVERLAY_ALLOWED = {
+    "email": {"to_addrs", "min_priority", "max_per_hour", "cooldown_seconds", "subject_prefix", "enabled"},
+    "digest": {"enabled", "time", "use_llm"},
+    "llm": {"provider", "daily_neuron_budget", "min_priority", "redact_faces", "redact_plates"},
+    "storage": {"retention_days", "max_gb"},
+    "events": {"night_hours", "quiet_seconds", "priority_rules"},
+    "faces": {"enabled", "threshold"},
+    "plates": {"enabled", "min_confidence", "known"},
+    "clips": {"enabled", "max_seconds"},
+    "hazards": {"fire", "behavior", "verify_with_llm", "notify_unverified"},
+    "web": {"public_url"},
+    "audio": {"enabled", "events", "gate_dbfs"},
+    "presence": {"enabled", "mode", "devices", "away_after_minutes", "home_min_priority"},
+    "linking": {"enabled", "window_seconds"},
+    "learning": {"enabled"},
+    "search": {"use_llm"},
+}
+CAMERA_OVERLAY_KEYS = {"name", "zones", "masks", "idle_fps", "active_fps", "use_main_stream",
+                       "enabled", "ip", "port", "order"}
+
+SECRETS_NAME = "titkok.yml"
+SECRETS_HEADER = "# Őrszem titkok – a beállító varázsló írja. NE oszd meg. (jogosultság: 600)\n"
+
+
+def secrets_path(config_path: str) -> str:
+    return os.path.join(os.path.dirname(os.path.abspath(config_path)), SECRETS_NAME)
+
+
+def load_secrets(config_path: str) -> dict:
+    p = secrets_path(config_path)
+    if not os.path.exists(p):
+        return {}
+    with open(p, encoding="utf-8") as fh:
+        return yaml.safe_load(fh) or {}
+
+
+def save_secrets(config_path: str, sec: dict) -> None:
+    p = secrets_path(config_path)
+    tmp = p + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(SECRETS_HEADER)
+        yaml.safe_dump(sec, fh, allow_unicode=True, sort_keys=False)
+    os.replace(tmp, p)
+    os.chmod(p, 0o600)
+
+
+def apply_secrets(cfg: dict, sec: dict) -> None:
+    """A titkok (jelszavak, kulcsok) a titkok.yml-ből; a .env/környezeti változók tartaléknak maradnak."""
+    w = sec.get("web") or {}
+    if w.get("username") and w.get("password"):
+        cfg["web"]["username"], cfg["web"]["password"] = w["username"], w["password"]
+    m = sec.get("smtp") or {}
+    e = cfg["email"]
+    for k_src, k_dst in (("host", "smtp_host"), ("port", "smtp_port"), ("security", "security"),
+                         ("username", "username"), ("password", "password")):
+        if m.get(k_src):
+            e[k_dst] = m[k_src]
+    if m.get("username") and not e.get("from_addr"):
+        e["from_addr"] = m["username"]
+    if m.get("to") and not [a for a in e.get("to_addrs") or [] if a]:
+        e["to_addrs"] = list(m["to"]) if isinstance(m["to"], list) else [m["to"]]
+    cf = sec.get("cloudflare") or {}
+    if cf.get("account_id") and cf.get("api_token"):
+        cfg["llm"]["cloudflare_account_id"], cfg["llm"]["cloudflare_api_token"] = cf["account_id"], cf["api_token"]
+    if (sec.get("gemini") or {}).get("api_key"):
+        cfg["llm"]["gemini_api_key"] = sec["gemini"]["api_key"]
+    cfg["_camera_secrets"] = sec.get("cameras") or {}
+
+
+def overlay_path(config_path: str) -> str:
+    return os.path.join(os.path.dirname(os.path.abspath(config_path)), OVERLAY_NAME)
+
+
+def load_overlay(config_path: str) -> dict:
+    p = overlay_path(config_path)
+    if not os.path.exists(p):
+        return {}
+    with open(p, encoding="utf-8") as fh:
+        return yaml.safe_load(fh) or {}
+
+
+def clean_overlay(ov: dict) -> dict:
+    """Csak az engedélyezett kulcsok maradnak (az admin felület nem írhat felül mást)."""
+    out: dict = {}
+    for sec, keys in OVERLAY_ALLOWED.items():
+        if isinstance(ov.get(sec), dict):
+            d = {k: v for k, v in ov[sec].items() if k in keys}
+            if d:
+                out[sec] = d
+    if isinstance(ov.get("cameras"), dict):
+        cams = {}
+        for cid, c in ov["cameras"].items():
+            if isinstance(c, dict):
+                d = {k: v for k, v in c.items() if k in CAMERA_OVERLAY_KEYS}
+                if d:
+                    cams[str(cid)] = d
+        if cams:
+            out["cameras"] = cams
+    return out
+
+
+def save_overlay(config_path: str, ov: dict) -> None:
+    p = overlay_path(config_path)
+    tmp = p + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(OVERLAY_HEADER)
+        yaml.safe_dump(clean_overlay(ov), fh, allow_unicode=True, sort_keys=False, default_flow_style=None)
+    os.replace(tmp, p)
+
+
+def load_config(path: str, overlay: dict | None = None, secrets: dict | None = None) -> dict:
+    """config.yml + alapértékek + titkok.yml + beallitasok.yml (admin felület) felülírásai."""
+    with open(path, encoding="utf-8") as fh:
+        raw = yaml.safe_load(fh) or {}
+    cfg = _merge(DEFAULTS, _subst(raw))
+    apply_secrets(cfg, load_secrets(path) if secrets is None else secrets)
+    ov = clean_overlay(load_overlay(path) if overlay is None else overlay)
+    cams = ov.pop("cameras", {})
+    if ov:
+        cfg = _merge(cfg, ov)
+    # kamerák: a config.yml listája + a varázslóban/adminban felvett újak, az „enabled: false” kimarad
+    lst = [dict(c) for c in (cfg.get("cameras") or [])]
+    known = {str(c.get("id")) for c in lst}
+    for cid, c in cams.items():
+        if cid not in known:
+            lst.append({"id": cid})
+    merged = []
+    for c in lst:
+        c.update(copy.deepcopy(cams.get(str(c.get("id")), {})))
+        if c.get("enabled", True) is False:
+            continue
+        merged.append(c)
+    merged.sort(key=lambda c: c.get("order", 99))
+    if merged or cfg.get("cameras"):
+        cfg["cameras"] = merged
+    if not cfg["web"].get("public_url"):
+        cfg["web"]["public_url"] = os.environ.get("ORSZEM_WEB_URL", "")
+    validate(cfg)
+    cfg["_config_path"] = path
+    return cfg
+
+
+def setup_needed(cfg: dict) -> list[str]:
+    """Mi hiányzik az induláshoz? Üres lista = minden megvan."""
+    miss = []
+    if not cfg["cameras"]:
+        miss.append("legalább egy kamera (IP-cím és kamerafiók)")
+    if not (cfg["web"]["username"] and cfg["web"]["password"]):
+        miss.append("admin felhasználónév és jelszó")
+    return miss
+
+
+def _rtsp(cam: dict, path: str) -> str:
+    from urllib.parse import quote
+    auth = ""
+    if cam.get("username"):
+        auth = f"{quote(str(cam['username']), safe='')}:{quote(str(cam.get('password') or ''), safe='')}@"
+    return f"rtsp://{auth}{cam['ip']}:{int(cam.get('port') or 554)}/{path}"
+
+
+def _validate_zones(zones: list, cam: str) -> None:
+    names = set()
+    for z in zones:
+        if "name" not in z or "polygon" not in z:
+            raise ValueError(f"[{cam}] Minden zónához kell 'name' és 'polygon'.")
+        if z["name"] in names:
+            raise ValueError(f"[{cam}] Ismétlődő zónanév: {z['name']}")
+        names.add(z["name"])
+        if len(z["polygon"]) < 3:
+            raise ValueError(f"[{cam}] A(z) {z['name']} zóna poligonja legalább 3 pont legyen.")
+        for p in z["polygon"]:
+            if not (0 <= p[0] <= 1 and 0 <= p[1] <= 1):
+                raise ValueError(f"[{cam}] A(z) {z['name']} zóna koordinátái 0..1 közöttiek legyenek.")
+        z.setdefault("title", z["name"])
+        z.setdefault("hol", f"a(z) {z['title']} területén")
+        z.setdefault("hova", f"a(z) {z['title']} területére")
+        z.setdefault("role", "private")   # private | entrance | driveway | package | restricted | street | fire_ignore
+        if z["role"] == "fire_ignore":
+            z["objects"] = []             # csak a tűzfigyelésből zár ki, objektumot nem kezel
+        z.setdefault("objects", None)
+        z.setdefault("loiter_seconds", 0)
+        z.setdefault("face_recognition", z["role"] != "street")
+        z.setdefault("plate_recognition", z["role"] in ("driveway", "street", "private"))
+
+
+# kameránként felülírható globális szekciók
+CAMERA_OVERRIDABLE = ("clips", "motion", "events", "tracker")
+
+
+def validate(cfg: dict) -> None:
+    """Egységesíti a kameralistát. Régi formátum (camera + zones + masks) = egy kamera.
+    Hiányzó kamera vagy jelszó nem hiba: ilyenkor a rendszer beállító módban indul."""
+    base = cfg.setdefault("_camera_defaults", copy.deepcopy(cfg["camera"]))
+    cams = cfg.get("cameras")
+    if cams is None:
+        legacy = cfg["camera"]
+        cams = [dict(legacy, zones=cfg.get("zones") or [], masks=cfg.get("masks") or [])] \
+            if (legacy.get("sub_stream") or legacy.get("ip")) else []
+    secrets = cfg.get("_camera_secrets") or {}
+    ids = set()
+    out = []
+    for i, c in enumerate(cams):
+        c = _merge(base, c)
+        if not c.get("name"):
+            c["name"] = f"Kamera {i + 1}"
+        cid = c.get("id") or re.sub(r"[^a-z0-9]+", "_", c["name"].lower()).strip("_") or f"kamera{i + 1}"
+        cid = re.sub(r"[^A-Za-z0-9_-]", "_", str(cid))
+        if cid in ids:
+            raise ValueError(f"Ismétlődő kamera-azonosító: {cid}")
+        ids.add(cid)
+        c["id"] = cid
+        c["zones"] = c.get("zones") or []
+        c["masks"] = c.get("masks") or []
+        _validate_zones(c["zones"], c["name"])
+        cs = secrets.get(cid) or {}
+        if cs.get("username"):
+            c["username"], c["password"] = cs["username"], cs.get("password", "")
+        if c.get("ip"):
+            if not c.get("sub_stream") or c.get("_auto_url"):
+                c["sub_stream"] = _rtsp(c, c.get("stream_sub") or "stream2")
+                c["main_stream"] = _rtsp(c, c.get("stream_main") or "stream1")
+                c["_auto_url"] = True
+        if not c.get("sub_stream"):
+            continue                       # nincs elérhetőség: kimarad, a varázsló pótolja
+        out.append(c)
+    cfg["cameras"] = out
+    # egykamerás kompatibilitás: az első kamera a „camera/zones/masks” kulcsokon is elérhető
+    first = out[0] if out else dict(base, zones=[], masks=[], id="kamera1", name="Kamera 1")
+    cfg["camera"], cfg["zones"], cfg["masks"] = first, first["zones"], first["masks"]
+    cfg["email"]["to_addrs"] = [a for a in (cfg["email"].get("to_addrs") or []) if a]
+    if cfg["email"]["enabled"] and not cfg["email"]["to_addrs"] and cfg["email"].get("username"):
+        cfg["email"]["to_addrs"] = [cfg["email"]["username"]]
+    if cfg["llm"]["provider"] not in ("cloudflare", "gemini", "none"):
+        raise ValueError("llm.provider csak cloudflare | gemini | none lehet.")
+    p = cfg["presence"]
+    if p.get("mode") not in ("auto", "home", "away"):
+        raise ValueError("presence.mode csak auto | home | away lehet.")
+    devs = []
+    for d in p.get("devices") or []:
+        if not isinstance(d, dict) or not str(d.get("ip") or "").strip():
+            continue
+        ip = str(d["ip"]).strip()
+        if not re.match(r"^[A-Za-z0-9.:_-]{3,64}$", ip):
+            raise ValueError(f"Hibás eszközcím: {ip}")
+        devs.append({"name": str(d.get("name") or ip).strip()[:40], "ip": ip})
+    p["devices"] = devs
+
+
+def camera_config(cfg: dict, cam: dict) -> dict:
+    """Egy kamera teljes, önálló konfigurációja (globális + kamerára szabott szekciók)."""
+    c = dict(cfg)
+    c["camera"], c["zones"], c["masks"] = cam, cam["zones"], cam["masks"]
+    for key in CAMERA_OVERRIDABLE:
+        if isinstance(cam.get(key), dict):
+            c[key] = _merge(cfg[key], cam[key])
+    return c

@@ -1,0 +1,3 @@
+Ide kerülnek az ismert személyek mintaképei:
+  known_faces/Anna/1.jpg, 2.jpg ...
+Személyenként 3-10 jól megvilágított, szemből készült kép. Csak hozzájáruló személyeket vegyél fel.

@@ -1,0 +1,154 @@
+# ============================================================================
+#  Őrszem – fő konfiguráció
+#  Koordináták: normalizált (0..1), x balról jobbra, y fentről lefelé.
+#  Minden napi beállítás az admin felületen történik: http://NAS-IP:8080/admin
+#  Ez a fájl a ritkán módosított, haladó paramétereket tartalmazza.
+#  Kézi módosítás után indítsd újra a konténert (Container Station → Újraindítás).
+# ============================================================================
+
+timezone: Europe/Budapest
+log_level: INFO
+
+# Közös kamera-alapértékek – kameránként felülírhatók
+camera:
+  idle_fps: 2          # nyugalmi mozgásfigyelés
+  active_fps: 3        # detektálás aktivitás közben (két kameránál 3 ajánlott; a detektor közös)
+  rtsp_transport: tcp
+  use_main_stream: true
+  stream_down_alert_minutes: 10
+  scene_check_minutes: 10
+
+clips:
+  enabled: true        # újrakódolás nélküli MP4 klip eseményenként (kevés CPU, kb. 1–3 MB/perc)
+  pre_seconds: 4
+  max_seconds: 90
+
+# ----------------------------------------------------------------------------
+# Kamerák: a beállító varázsló (első indításkor a http://NAS-IP:8080 címen, később
+# admin → Fiókok és kamerák) veszi fel őket; a zónákat az admin felületen rajzolod.
+# Ezek a beallitasok.yml és a titkok.yml fájlba kerülnek – itt üresen maradhat.
+#
+# Kézi megadás is lehetséges (pl. nem Tapo kamerához):
+# cameras:
+#   - id: kamera1
+#     name: "Bejárat"
+#     sub_stream: "rtsp://felhasznalo:jelszo@192.168.1.50:554/stream2"
+#     main_stream: "rtsp://felhasznalo:jelszo@192.168.1.50:554/stream1"
+# ----------------------------------------------------------------------------
+cameras: []
+
+detection:
+  backend: auto                  # auto (NPU, ha a konténer eléri – különben CPU) | tflite (CPU) | onnx_yolo | rknn
+  model_path: /app/models/ssdlite_mobiledet_coco_qat_postprocess.tflite   # a képbe építve
+  labels_path: /app/models/coco_labels.txt
+  threads: 2
+  min_score: 0.45
+  confirm_score: 0.62            # ennyi átlagos megbízhatóság kell a megerősítéshez…
+  confirm_hits: 3                # …legalább ennyi egymást követő képkockán (téves riasztás ellen)
+  objects: [person, car, truck, bus, motorcycle, bicycle, dog, cat]
+
+events:
+  quiet_seconds: 15              # ennyi nyugalom után zárul az esemény
+  night_hours: [22, 6]
+  package_min_area_ratio: 0.08
+  repeat_window_minutes: 30
+  repeat_count: 3
+  priority_rules:                # 0 = csak napló, 1 = alacsony, 2 = közepes, 3 = magas
+    known_person: 0
+    unknown_person: 2
+    vehicle_arrival_known: 0
+    vehicle_arrival_unknown: 2
+    vehicle_departure: 1
+    package: 2
+    loitering: 3
+    restricted_zone: 3
+    night_bonus: 1
+    animal: 0
+    passing: 0
+    repeat_pass: 2
+
+faces:
+  enabled: true
+  known_dir: /config/known_faces   # az admin „Személyek” lapján töltöd fel – csak hozzájáruló személyek!
+  threshold: 0.40                  # SFace koszinusz-hasonlóság; magasabb = szigorúbb
+  min_face_px: 36
+
+plates:
+  enabled: true
+  ocr_model: cct-xs-v2-global-model   # globális modell országbecsléssel (magyar és külföldi)
+  min_confidence: 0.6
+  max_edit_distance: 1               # 1 karakter eltérés még ismert rendszámnak számít
+  known: {}                          # az admin felület „Járművek” lapján töltöd ki
+
+llm:
+  provider: cloudflare               # cloudflare | gemini | none (csak helyi szöveg)
+  model: "@cf/google/gemma-4-26b-a4b-it"
+  fallback_models: ["@cf/meta/llama-4-scout-17b-16e-instruct"]
+  daily_neuron_budget: 8500          # az ingyenes 10 000/nap alatt maradunk, tartalékkal
+  max_images: 3
+  image_max_side: 768
+  redact_faces: true                 # felhőbe csak kitakart arcú képek mennek
+  redact_plates: true                # …és kitakart rendszámú képek
+  min_priority: 1                    # 0-s (csak napló) eseményhez nem hívunk felhőt
+
+email:
+  enabled: true
+  smtp_host: smtp.gmail.com
+  smtp_port: 587
+  security: starttls
+  subject_prefix: "Intelligens kameraértesítés"
+  min_priority: 2
+  max_attachments: 4
+  max_per_hour: 12
+  cooldown_seconds: 120
+
+# Veszélyjelzések – kiegészítő jelzések, NEM tűzjelző berendezés (nem EN 54), a füstérzékelőt nem helyettesíti
+hazards:
+  fire:
+    enabled: true
+    backend: auto           # auto (a képbe épített YOLO-modell, ha van; különben heurisztika) | heuristic | model
+    interval_seconds: 4     # a mozgástól függetlenül ennyi másodpercenként ellenőriz
+    confirm_checks: 3       # ennyi egymást követő találat kell (éjjel, IR képen kétszer ennyi)
+    cooldown_minutes: 10
+  behavior:
+    fall: true              # elesett / földön fekvő személy
+    fight: true             # dulakodás gyanúja
+    weapon: true            # kés / ütő személy kezében
+    fall_seconds: 6
+  verify_with_llm: true     # felhős képi megerősítés riasztás előtt
+  notify_unverified: true   # ha a felhő nem elérhető: „nem megerősített” riasztás megy
+
+# Hangfelismerés a kamera mikrofonjából (helyben; hang NEM kerül rögzítésre, csak a típusa)
+# A részletes hangtípus-beállítások az admin felület Értesítések lapján vannak.
+audio:
+  enabled: true
+  gate_dbfs: -50            # ennél halkabb hangra nem fut a modell
+
+# Otthon/távol mód – a telefonokat az admin felület Értesítések lapján adod meg
+presence:
+  enabled: false
+  home_min_priority: 3      # otthon csak ettől a prioritástól megy e-mail (veszélyjelzés mindig)
+  away_after_minutes: 20
+
+linking:
+  enabled: true             # két kamera ugyanarról a személyről/járműről = egy kapcsolt esemény
+  window_seconds: 180
+
+learning:
+  enabled: true             # tanulás az eseményoldalon adott visszajelzésekből
+
+digest:
+  enabled: true
+  time: "20:30"
+  use_llm: true
+
+storage:
+  retention_days: 30
+  max_gb: 20
+
+web:
+  enabled: true
+  port: 8080
+
+resources:
+  memory_soft_limit_mb: 650

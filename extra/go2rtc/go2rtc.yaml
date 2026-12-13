@@ -1,0 +1,16 @@
+# go2rtc: kamerához folyamonként egyetlen kapcsolat; ezt osztja meg az Őrszemnek és a nézőknek.
+# A ${...} értékeket a .env fájlból veszi.
+streams:
+  kamera1_hd: rtsp://${TAPO_USER}:${TAPO_PASS}@${TAPO_IP}:554/stream1
+  kamera1_sd: rtsp://${TAPO_USER}:${TAPO_PASS}@${TAPO_IP}:554/stream2
+  kamera2_hd: rtsp://${TAPO2_USER}:${TAPO2_PASS}@${TAPO2_IP}:554/stream1
+  kamera2_sd: rtsp://${TAPO2_USER}:${TAPO2_PASS}@${TAPO2_IP}:554/stream2
+
+rtsp:
+  listen: ":8554"
+
+api:
+  listen: ":1984"
+
+log:
+  level: warn
