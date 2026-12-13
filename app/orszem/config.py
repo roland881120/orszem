@@ -194,7 +194,12 @@ DEFAULTS: dict[str, Any] = {
     "digest": {"enabled": True, "time": "20:30", "use_llm": True},
     "storage": {"retention_days": 30, "max_gb": 20, "jpeg_quality": 82},
     "web": {"enabled": True, "port": 8080, "username": "", "password": "", "public_url": ""},
-    "resources": {"memory_soft_limit_mb": 600},
+    "resources": {
+        "memory_soft_limit_mb": 600,
+        "guard": True,                    # memóriavédelem (induláskori tervezés + vészlekapcsolás)
+        "reserve_mb": 350,                # ennyi szabad memóriát mindig meghagy a NAS-nak
+        "low_watermark_mb": 150,          # ha a NAS szabad memóriája ez alá esik: funkciók lekapcsolása
+    },
 }
 
 _ENV_RE = re.compile(r"\$\{([A-Z0-9_]+)(?::-([^}]*))?\}")

@@ -54,8 +54,19 @@ class PlateReader:
         self.min_conf = float(cfg["min_confidence"])
         self.max_dist = int(cfg["max_edit_distance"])
         self.known = {normalize(k): v for k, v in (cfg.get("known") or {}).items()}
+        import onnxruntime as ort
+
+        def _so():
+            so = ort.SessionOptions()
+            so.intra_op_num_threads = 1
+            so.inter_op_num_threads = 1
+            so.enable_cpu_mem_arena = False        # memóriatakarékos
+            so.enable_mem_pattern = False
+            return so
         self.alpr = ALPR(detector_model=cfg["detector_model"], ocr_model=cfg["ocr_model"],
-                         ocr_device="cpu")
+                         ocr_device="cpu", detector_providers=["CPUExecutionProvider"],
+                         ocr_providers=["CPUExecutionProvider"],
+                         detector_sess_options=_so(), ocr_sess_options=_so())
         self.lock = threading.Lock()
 
     def set_known(self, known: dict):

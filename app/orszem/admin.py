@@ -158,6 +158,7 @@ class Admin:
             "presence": {"status": app.presence.status(), "home": app.presence.is_home(),
                          "who": app.presence.who_home()},
             "learning": app.learner.stats({c.id: c.name for c in app.cameras}),
+            "mem": {"skipped": app.mem_skipped, "shed": app.watchdog.shed, "safe_mode": app.safe_mode},
             "audio_hu": __import__("orszem.audio", fromlist=["AUDIO_HU"]).AUDIO_HU,
             "status": app.status(), "budget": app.describer.budget.status(),
             "restart_needed": sorted(self.restart_reasons),
@@ -506,6 +507,7 @@ $("tabs").innerHTML=TABS.map(([k,v])=>`<button data-t="${k}" onclick="tab('${k}'
 async function load(){S=await api("/admin/api/state");$("ver").textContent="v"+S.version;showRestart(S.restart_needed);renderOverview();renderCams();renderFaces();renderPlates();renderNotif();renderSystem()}
 function badge(ok,txt){return `<span class="badge ${ok?"g":"r"}">${esc(txt)}</span>`}
 function renderOverview(){const st=S.status;let h=`<div class="card"><h2>Kamerák</h2>`+S.cameras.map(c=>`<p><b>${esc(c.name)}</b> ${badge(c.status["elemző_folyam"]==="OK",c.status["elemző_folyam"])} HD: ${badge(c.status["hd_folyam"]!=="NINCS KÉP",c.status["hd_folyam"])} <span class="hint">${esc(c.status["felbontás"])} · ${c.zones.length} zóna · esemény: ${esc(c.status["aktív_esemény"])}</span></p>`).join("")+`</div>`;
+ if(S.mem.skipped.length||S.mem.shed.length||S.mem.safe_mode)h+=`<div class="card" style="background:#fff4d6"><b>Memóriavédelem${S.mem.safe_mode?" (takarékos mód)":""}:</b> a NAS kevés szabad memóriája miatt nem fut: ${esc(S.mem.skipped.concat(S.mem.shed).join(", "))}. <span class="hint">Más alkalmazás (pl. qBittorrent) memóriájának korlátozása után indítsd újra a szolgáltatást.</span></div>`;
  h+=`<div class="card"><a href="/admin/setup"><button>Fiókok és kamerák (IP, kamerafiók, e-mail, Cloudflare, admin jelszó)</button></a></div>`;
  h+=`<div class="card"><h2>Szolgáltatások</h2><p>E-mail: ${badge(S.secrets.smtp,S.secrets.smtp?"beállítva":"hiányzik a .env-ben")} · Felhős szövegezés: ${badge(S.settings.llm.provider==="none"||S.secrets.cloudflare||S.secrets.gemini,S.settings.llm.provider)} · Arc: ${badge(S.features.faces,S.features.faces?"be":"ki")} · Rendszám: ${badge(S.features.plates,S.features.plates?"be":"ki")} · Tűz/füst: ${badge(S.settings.hazards.fire.enabled,S.settings.hazards.fire.enabled?(S.features.fire_model?"modell":"heurisztika"):"ki")} · Hang: ${badge(S.features.audio,S.features.audio?"figyel":"ki")} · Jelenlét: ${badge(S.settings.presence.enabled,esc(S.presence.status))} · Detektor: ${badge(true,S.features.detector==="rknn"?"NPU":"CPU")}</p>
  <p class="hint">Felhőkeret ma: ${Math.round(S.budget.used)} / ${S.settings.llm.daily_neuron_budget} Neuron (${S.budget.calls} hívás) · detektor: ${esc(st["detektor"])} ${esc(st["detektálás_ms"])} ms · memória: ${esc(st["memória_mb"])} MB</p></div>`;

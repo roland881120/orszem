@@ -40,6 +40,7 @@ class _Reader(threading.Thread):
         self.width = 0
         self.height = 0
         self.audio_sink: Callable | None = None     # hangkockák fogyasztója (hangfelismerés)
+        self.decode_threads = 1
         self.has_audio: bool | None = None
 
     def stop(self):
@@ -52,7 +53,8 @@ class _Reader(threading.Thread):
             try:
                 container = _open(self.url, self.transport)
                 vstream = container.streams.video[0]
-                vstream.codec_context.thread_type = "AUTO"
+                # kevés szál = kevesebb képkocka-puffer (a 2K folyamnál ez jelentős memória)
+                vstream.codec_context.thread_count = self.decode_threads
                 self._setup(container, vstream)
                 astream = None
                 if self.audio_sink is not None:

@@ -369,3 +369,37 @@ def test_app_linking_presence_feedback(monkeypatch):
     assert "nem rögzít" in ev["description"] and "0,61" in ev["description"]
     st = app.status()
     assert st["jelenlét"].startswith("kézi") and "npu" in st
+
+
+# ------------------------------------------------------------------ memóriavédelem
+def test_memguard(monkeypatch):
+    from types import SimpleNamespace as NS
+    from orszem import memguard as G
+    cfg = _merge(DEFAULTS, {})
+    p = G.Planner(cfg, avail_mb=700)            # 350 MB jut
+    assert p.take("sub", "x", 2) and p.take("faces", "arc") and p.take("audio", "hang")
+    assert p.take("hd", "HD 1") and p.take("hd", "HD 2") and not p.take("plates", "rendszám")
+    p = G.Planner(cfg, avail_mb=600)            # 250 MB jut
+    took = [p.take("sub", "elemző", 2), p.take("faces", "arc"), p.take("audio", "hang"),
+            p.take("hd", "HD (Bejárat)"), p.take("hd", "HD (Udvar)"), p.take("plates", "rendszám")]
+    assert took == [True, True, True, True, False, False] and p.skipped == ["HD (Udvar)", "rendszám"]
+    tmp = tempfile.mkdtemp()
+    assert not G.StartGuard(tmp).safe_mode       # első indulás
+    assert not G.StartGuard(tmp).safe_mode       # 1 rendellenes leállás
+    g = G.StartGuard(tmp)
+    assert g.safe_mode                           # 2 rendellenes leállás 30 percen belül
+    g.clean_exit()
+    assert G.Planner(cfg, safe_mode=True, avail_mb=900).budget == 900 - 350 - 250
+    # futás közbeni lekapcsolás sorrendje
+    logs = []
+    hd = NS(stop=lambda: logs.append("hd-stop"))
+    cam = NS(name="Udvar", hd=hd, engine=NS(hd=hd, plates=1), fire=NS(model=1), audio=None, sub=NS())
+    app = NS(plates=1, describer=NS(plates=1), fire_model=1, cameras=[cam], audio_clf=None,
+             store=NS(log_system=lambda *a: logs.append(a)))
+    w = G.Watchdog(cfg)
+    order = []
+    for i in range(5):
+        order.append(w.check(app, now=1000 + i * 30, avail=100))
+    assert order[:3] == ["rendszámfelismerés", "tűz/füst modell (heurisztika marad)", "HD-folyam (Udvar)"]
+    assert cam.hd is None and cam.fire.model is None and "hd-stop" in logs
+    assert w.check(app, now=2000, avail=500) is None

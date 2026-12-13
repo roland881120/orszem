@@ -26,6 +26,7 @@ from .hazards import HAZARD_HU, FireWatcher, build_fire_model
 from .learning import Learner
 from .linker import Linker, link_sentence, signature
 from .logring import LOG_RING
+from .memguard import Planner, StartGuard, Watchdog, mem_available_mb, release_memory
 from .motion import SceneGuard
 from .notify import Mailer
 from .plates import pretty
@@ -94,7 +95,8 @@ class Camera:
         self.sub = SubStream(cam["sub_stream"], cam["rtsp_transport"], name=f"{self.id}/SD")
         self.hd = MainStreamTap(cam["main_stream"], cam["rtsp_transport"],
                                 pre_seconds=float(self.cfg["clips"]["pre_seconds"]),
-                                name=f"{self.id}/HD") if cam.get("use_main_stream") and cam.get("main_stream") else None
+                                name=f"{self.id}/HD") if cam.get("use_main_stream") and cam.get("main_stream") \
+            and cam["id"] in app.hd_allowed else None
         self.engine = Engine(self.cfg, app.detector, self.zones, self.sub, self.hd,
                              lambda inc: app.on_incident(self, inc), app.faces, app.plates,
                              lambda inc, key: app.on_alert(self, inc, key), enrich_pool=app.enrich_pool,
@@ -211,27 +213,46 @@ class App:
         if cfg["hazards"]["behavior"].get("weapon"):
             dcfg["objects"] = list(dict.fromkeys(list(dcfg["objects"]) + list(WEAPONS)))
             dcfg["min_area"] = dict(dcfg.get("min_area") or {}, knife=0.0002, **{"baseball bat": 0.0004})
+        self.start_guard = StartGuard(cfg["data_dir"])
         self.detector = build_detector(dcfg)
         self.learner = Learner(cfg, self.store)
         self.linker = Linker(cfg)
         self.presence = Presence(cfg, self.store)
+        # memóriaterv: csak az töltődik be, ami a NAS tartalékának megtartásával belefér
+        plan = Planner(cfg, self.start_guard.safe_mode)
+        plan.take("sub", "elemző folyamok", n=max(1, len(cfg["cameras"])))
+        self.faces = self._optional("faces", "arcfelismerés", lambda: __import__(
+            "orszem.faces", fromlist=["FaceRecognizer"]).FaceRecognizer(cfg["faces"]),
+            plan=lambda: plan.take("faces", "arcfelismerés"))
         self.audio_clf = None
-        if cfg["audio"]["enabled"]:
+        if cfg["audio"]["enabled"] and plan.take("audio", "hangfelismerés"):
             try:
                 self.audio_clf = build_classifier(cfg)
             except Exception as exc:
                 log.error("Hangfelismerés nem indítható (%s) – nélküle fut tovább", exc)
         self._recent_audio: dict = {}
+        self.hd_allowed = {c["id"] for c in cfg["cameras"] if c.get("use_main_stream") and c.get("main_stream")
+                           and plan.take("hd", f"HD-folyam ({c['name']})")}
         self.fire_model = None
-        if cfg["hazards"]["fire"]["enabled"] and cfg["hazards"]["fire"]["backend"] in ("model", "auto"):
+        fcfg = cfg["hazards"]["fire"]
+        from .hazards import fire_model_path
+        if fcfg["enabled"] and fcfg["backend"] in ("model", "auto") and fire_model_path(fcfg) \
+                and plan.take("fire", "tűz/füst modell"):
             try:
-                self.fire_model = build_fire_model(cfg["hazards"]["fire"])
+                self.fire_model = build_fire_model(fcfg)
             except Exception as exc:
                 log.error("Tűz/füst modell nem tölthető be (%s) – heurisztikus módra váltok", exc)
-        self.faces = self._optional("faces", "arcfelismerés", lambda: __import__(
-            "orszem.faces", fromlist=["FaceRecognizer"]).FaceRecognizer(cfg["faces"]))
-        self.plates = self._optional("plates", "rendszámfelismerés", lambda: __import__(
-            "orszem.plates", fromlist=["PlateReader"]).PlateReader(cfg["plates"]))
+        self.plates = None
+        if cfg["plates"]["enabled"] and not self.hd_allowed:
+            log.info("Rendszámfelismerés kihagyva: nincs HD-folyam (az alacsony felbontáson nem olvasható)")
+        elif cfg["plates"]["enabled"]:
+            self.plates = self._optional("plates", "rendszámfelismerés", lambda: __import__(
+                "orszem.plates", fromlist=["PlateReader"]).PlateReader(cfg["plates"]),
+                plan=lambda: plan.take("plates", "rendszámfelismerés"))
+        self.mem_skipped = list(plan.skipped)
+        self.safe_mode = plan.safe_mode
+        self.watchdog = Watchdog(cfg)
+        release_memory()
         self.describer = Describer(cfg, cfg["data_dir"], self.faces, self.plates)
         self.mailer = Mailer(cfg)
         self.pool = cf.ThreadPoolExecutor(1, thread_name_prefix="finalize")
@@ -244,8 +265,10 @@ class App:
         self._last_digest_day = None
         self.web_url = cfg["web"].get("public_url") or os.environ.get("ORSZEM_WEB_URL", "")
 
-    def _optional(self, key: str, hu: str, factory):
+    def _optional(self, key: str, hu: str, factory, plan=None):
         if not self.cfg[key]["enabled"]:
+            return None
+        if plan is not None and not plan():
             return None
         try:
             obj = factory()
@@ -634,6 +657,10 @@ class App:
             "jelenlét": self.presence.status(),
             "npu": "használatban" if self.detector.name == "rknn" else (npu_info(self.cfg["detection"])["why"] or "elérhető"),
             "memória_mb": round(rss_mb(), 1),
+            "nas_szabad_memória_mb": round(mem_available_mb()),
+            "memóriavédelem": ("takarékos mód · " if self.safe_mode else "") + (
+                "kihagyva: " + ", ".join(self.mem_skipped) if self.mem_skipped else "minden funkció betöltve") + (
+                " · lekapcsolva: " + ", ".join(self.watchdog.shed) if self.watchdog.shed else ""),
         })
         for c in cams:
             if c.get("hang") not in ("ki", "nincs modell"):
@@ -658,6 +685,12 @@ class App:
                 self.pool.submit(self._safe, self._digest, today)
         if rss_mb() > float(self.cfg["resources"]["memory_soft_limit_mb"]):
             log.warning("Memóriahasználat magas: %.0f MB", rss_mb())
+        shed = self.watchdog.check(self)
+        if shed:
+            self.pool.submit(self._safe, lambda: self.mailer.send(self.mailer.simple_message(
+                "Memóriavédelem", f"{dt.datetime.now():%Y.%m.%d. %H:%M} – a NAS szabad memóriája elfogyóban volt, ezért "
+                f"az Őrszem kikapcsolta: {shed}. A többi funkció tovább működik; a NAS szolgáltatásai védve vannak. "
+                "Újraindításkor a rendszer újra megpróbálja, ha lesz elég memória.")))
 
     def _digest(self, day):
         subject, text = build_digest(self.store, self.describer, day, self.cfg["digest"]["use_llm"])
@@ -676,6 +709,14 @@ class App:
             if now.time() >= dt.time(hh, mm):
                 self._last_digest_day = now.date()     # induláskor ne küldjön azonnal
         log.info("Őrszem %s fut – %d kamera, detektor: %s", __version__, len(self.cameras), self.detector.name)
+        if self.mem_skipped or self.safe_mode:
+            msg = (("Az előző indítások rendellenesen értek véget (valószínűleg memóriahiány), ezért az Őrszem "
+                    "takarékos módban indult. " if self.safe_mode else "") +
+                   f"A NAS szabad memóriája kevés volt, ezért ezek kimaradtak: {', '.join(self.mem_skipped) or '–'}. "
+                   "A többi funkció működik. Ha több memória szabadul fel (pl. más alkalmazás korlátozásával), "
+                   "indítsd újra a szolgáltatást az admin felületen.")
+            self.store.log_system("WARN", msg)
+            self.pool.submit(self._safe, lambda: self.mailer.send(self.mailer.simple_message("Takarékos indulás", msg)))
         while not self.stop_evt.wait(10):
             try:
                 self.housekeeping()
@@ -687,6 +728,7 @@ class App:
         self.presence.stop()
         self.alert_pool.shutdown(wait=True, cancel_futures=False)
         self.pool.shutdown(wait=True, cancel_futures=False)
+        self.start_guard.clean_exit()
         return self.exit_code
 
 

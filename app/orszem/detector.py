@@ -189,6 +189,8 @@ class OnnxYolo(BaseDetector):
         so = ort.SessionOptions()
         so.intra_op_num_threads = int(cfg["threads"])
         so.inter_op_num_threads = 1
+        so.enable_cpu_mem_arena = False           # memóriatakarékos: nincs előre lefoglalt aréna
+        so.enable_mem_pattern = False
         self.sess = ort.InferenceSession(cfg["model_path"], so, providers=["CPUExecutionProvider"])
         self.inp = self.sess.get_inputs()[0].name
         self.size = int(cfg["input_size"])
