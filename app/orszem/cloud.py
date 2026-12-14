@@ -430,6 +430,16 @@ class CloudAnalyzer:
     def available(self) -> bool:
         return self.d.available() and self._quota_ok()
 
+    def why_unavailable(self) -> str:
+        w = self.d.why_unavailable()
+        if w:
+            return w
+        if not self._quota_ok():
+            return f"elérte a napi MI-hívás keretet ({self.cfg['cloud'].get('max_calls_per_day', 400)})"
+        if self.errors and time.time() - self.errors[-1][0] < 600:
+            return "hiba: " + self.errors[-1][1]
+        return ""
+
     def analyze(self, s: Session, frames: list, names: list[str], night: bool, zones: ZoneSet,
                 extra: list[str] | None = None, media: list | None = None, stamps: list | None = None,
                 escalate: bool = True) -> dict | None:

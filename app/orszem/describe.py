@@ -312,6 +312,22 @@ class Describer:
             return bool(self.cfg["gemini_api_key"]) and self.usd.remaining() > 0.002
         return False
 
+    def why_unavailable(self) -> str:
+        """Ember számára érthető ok, ha az MI nem hívható (üres = hívható)."""
+        p = self.cfg["provider"]
+        if p == "gemini":
+            if not self.cfg.get("gemini_api_key"):
+                return "nincs megadva Gemini API-kulcs (beállító varázsló, 4. lépés)"
+            self.usd.limit = float(self.cfg.get("max_usd_per_day", 0.5))
+            if self.usd.remaining() <= 0.002:
+                return f"elérte a napi költségplafont ({self.usd.limit:.2f} $) – holnap folytatja, vagy emeld az adminban"
+            return ""
+        if p == "cloudflare":
+            if not (self.cfg.get("cloudflare_account_id") and self.cfg.get("cloudflare_api_token")):
+                return "nincs megadva Cloudflare-fiók"
+            return "" if self.budget.remaining() >= 120 else "elfogyott a Cloudflare napi kerete"
+        return "nincs MI-szolgáltató beállítva (beállító varázsló, 4. lépés)"
+
     def verify_hazard(self, kind: str, images: list[np.ndarray], context: str = "") -> dict | None:
         """Veszélyjelzés képi ellenőrzése. None = nem ellenőrizhető (nincs modell/keret/hiba)."""
         from .hazards import VERIFY_PROMPTS

@@ -620,7 +620,8 @@ class App:
                  "priority": prio, "notify": bool(cc.get("fallback_notify", True)) and prio >= 2,
                  "title": "Mozgás a saját területen" + (" – személy" if person else ""),
                  "text": ("Ismerős: " + ", ".join(names) + ". " if names else "") +
-                         "A felhős MI-elemzés most nem volt elérhető; a helyi előszűrés " +
+                         "A felhős MI-elemzés most nem volt elérhető (" + (self.cloud.why_unavailable() or "ismeretlen ok")
+                         + "); a helyi előszűrés " +
                          ("személyt" if person else ("járművet vagy állatot" if objs else "csak mozgást")) + " látott.",
                  "reason": "tartalék (MI nem elérhető)", "source": "fallback"}
         prio = r["priority"]

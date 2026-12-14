@@ -189,6 +189,7 @@ class Admin:
                        "routines": app.habits.routines(cam_names={c.id: c.name for c in app.cameras})},
             "cloud": {"mode": app.cloud_mode, "calls_24h": len(app.cloud.calls_today),
                       "errors_24h": sum(1 for t, _ in app.cloud.errors if t > time.time() - 86400),
+                      "why": app.cloud.why_unavailable(),
                       "last_error": (app.cloud.errors[-1][1] if app.cloud.errors else ""),
                       "last_error_ts": (app.cloud.errors[-1][0] if app.cloud.errors else 0),
                       "ai_ready": app.describer.available(), "provider": cfg["llm"]["provider"],
@@ -678,6 +679,7 @@ function renderOverview(){const st=S.status;let h=sky()+`<div class="card"><h2>K
   ["Előszűrés",true,S.features.detector==="rknn"?"NPU":"CPU"]];
  h+=`<div class="card"><div class="row" style="align-items:center"><h2 style="flex:3;margin:0">Szolgáltatások</h2><div style="flex:2;text-align:right"><a href="/admin/setup"><button>Fiókok és kamerák beállítása</button></a></div></div>
  <div class="svc">${svc.map(([l,ok,t])=>`<div><span>${l}</span>${badge(ok,t)}</div>`).join("")}</div>
+ ${S.cloud&&S.cloud.why&&!S.cloud.why.startsWith("hiba:")?`<div class="card warn" style="margin:10px 0"><b>Az MI most nem hívható:</b> ${esc(S.cloud.why)}</div>`:""}
  ${S.cloud&&S.cloud.errors_24h?`<div class="card warn" style="margin:10px 0"><b>Az MI ${S.cloud.errors_24h}× nem válaszolt az elmúlt 24 órában.</b> Utolsó hiba (${new Date(S.cloud.last_error_ts*1000).toLocaleTimeString("hu-HU",{hour:"2-digit",minute:"2-digit"})}): <code>${esc(S.cloud.last_error)}</code></div>`:""}
  <p class="hint">${gem?`Gemini ma: ${(S.cloud.usd_today||0).toFixed(3)} $ / ${S.settings.llm.max_usd_per_day} $ napi plafon, ${S.cloud.calls_24h} elemzés 24 óra alatt.`:`Felhőkeret ma: ${Math.round(S.budget.used)} / ${S.settings.llm.daily_neuron_budget} Neuron (${S.budget.calls} hívás).`} Memória: ${esc(st["memória_mb"])} MB.</p></div>`;
  h+=`<div class="card"><h2>Legutóbbi események</h2>`+(S.recent.map(e=>`<p><a href="/event/${esc(e.id)}">${esc(e.time)} · ${esc(e.camera)} · ${esc(e.title)}</a> <span class="hint">${PR[e.priority]}</span></p>`).join("")||"<p class=hint>Még nincs esemény.</p>")+`</div>`;$("t-attekintes").innerHTML=h}
