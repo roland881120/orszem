@@ -7,6 +7,7 @@ A módosítások a /config/beallitasok.yml fájlba kerülnek; a config.yml érin
 from __future__ import annotations
 
 import base64
+import copy
 import datetime as dt
 import glob
 import json
@@ -180,11 +181,16 @@ class Admin:
             "learning": app.learner.stats({c.id: c.name for c in app.cameras}),
             "unknown_faces": app.unknown.list() if app.unknown else None,
             "test": self._test_state(),
+            "watch": app.watch.status() if getattr(app, "watch", None) else {},
+            "advanced": self._advanced(),
             "habits": {"observed": round(app.habits.observed_days(), 1),
                        "warmup": cfg["habits"]["warmup_days"], "enabled": cfg["habits"]["enabled"],
                        "weekly_report": cfg["habits"]["weekly_report"],
                        "routines": app.habits.routines(cam_names={c.id: c.name for c in app.cameras})},
             "cloud": {"mode": app.cloud_mode, "calls_24h": len(app.cloud.calls_today),
+                      "errors_24h": sum(1 for t, _ in app.cloud.errors if t > time.time() - 86400),
+                      "last_error": (app.cloud.errors[-1][1] if app.cloud.errors else ""),
+                      "last_error_ts": (app.cloud.errors[-1][0] if app.cloud.errors else 0),
                       "ai_ready": app.describer.available(), "provider": cfg["llm"]["provider"],
                       "usd_today": round(app.describer.usd.limit - app.describer.usd.remaining(), 3)},
             "mem": {"skipped": app.mem_skipped, "shed": app.watchdog.shed, "safe_mode": app.safe_mode},
@@ -320,15 +326,30 @@ class Admin:
         return {"ok": True, "message": f"{len(known)} ismert rendszám mentve és alkalmazva."}
 
     def save_settings(self, d: dict) -> dict:
+        from .config import DEFAULTS, adv_allowed
         ov = load_overlay(self.config_path)
         changes: dict = {}
-        for sec, keys in OVERLAY_ALLOWED.items():
-            src = d.get(sec)
+        for sec, src in d.items():
             if not isinstance(src, dict):
                 continue
             for k, v in src.items():
-                if k in keys and k != "known":
-                    changes.setdefault(sec, {})[k] = v
+                if not adv_allowed(sec, k) or k == "known":
+                    continue
+                dv = (DEFAULTS.get(sec) or {}).get(k)
+                try:                                   # típus a beépített alapérték szerint
+                    if isinstance(dv, bool):
+                        v = v if isinstance(v, bool) else str(v).lower() in ("1", "true", "igen", "be", "on")
+                    elif isinstance(dv, int) and not isinstance(v, bool):
+                        v = int(float(v))
+                    elif isinstance(dv, float):
+                        v = float(v)
+                    elif isinstance(dv, str):
+                        v = "" if v is None else str(v)
+                    elif isinstance(dv, (list, dict)) and not isinstance(v, type(dv)) and (sec, k) != ("email", "to_addrs"):
+                        raise ValueError(f"{'lista' if isinstance(dv, list) else 'szótár'} kell")
+                except (TypeError, ValueError) as exc:
+                    raise AdminError(f"Hibás érték: {sec}.{k} – {exc}")
+                changes.setdefault(sec, {})[k] = v
         if "email" in changes and "to_addrs" in changes["email"]:
             addrs = changes["email"]["to_addrs"]
             if isinstance(addrs, str):
@@ -351,11 +372,21 @@ class Admin:
                 self.restart_reasons.add("tűzfigyelés")
             if bool(self.cfg["hazards"]["behavior"].get("weapon")) != bool(new_cfg["hazards"]["behavior"].get("weapon")):
                 self.restart_reasons.add("fegyverfigyelés")
+        restart_secs = {"camera", "motion", "detection", "tracker", "clips", "audio", "resources", "plates"}
+        restart_keys |= {("faces", "min_face_px"), ("faces", "score_threshold"), ("storage", "jpeg_quality")}
         for sec, vals in changes.items():
             for k in vals:
-                if (sec, k) in restart_keys and bool(new_cfg[sec][k]) != bool(self.cfg[sec].get(k)):
+                if new_cfg[sec][k] == self.cfg[sec].get(k):
+                    continue
+                if (sec, k) in restart_keys or sec in restart_secs:
                     self.restart_reasons.add(f"{sec}.{k}")
-            deep_update(self.cfg[sec], {k: new_cfg[sec][k] for k in vals})
+            for k in vals:
+                nv = new_cfg[sec][k]
+                if isinstance(nv, dict) and isinstance(self.cfg[sec].get(k), dict):
+                    self.cfg[sec][k].clear()            # ugyanaz az objektum marad (a futó részek ezt látják)
+                    self.cfg[sec][k].update(copy.deepcopy(nv))
+                else:
+                    self.cfg[sec][k] = copy.deepcopy(nv)
         if "faces" in changes and self.app.faces:
             self.app.faces.threshold = float(self.cfg["faces"]["threshold"])
         if "plates" in changes and self.app.plates:
@@ -457,6 +488,37 @@ class Admin:
             self.app.unknown.clear()
         return {"ok": True, "message": "Minden megjegyzett ismeretlen arc törölve."}
 
+    def _advanced(self) -> dict:
+        from . import sugo
+        from .cloud import SYSTEM as P_EV
+        from .config import DEFAULTS, adv_allowed, defaults_help
+        from .helyszin import SCENE_SYSTEM as P_SC
+        from .kerdes import QA_SYSTEM as P_QA
+        from .orjarat import WATCH_SYSTEM as P_WA
+        if not hasattr(self, "_help_cache"):
+            self._help_cache = defaults_help()
+        order = [s for s, _ in sugo.SECTIONS] + [s for s in DEFAULTS if s not in dict(sugo.SECTIONS)]
+        titles = dict(sugo.SECTIONS)
+        out = []
+        for sec in order:
+            d = DEFAULTS.get(sec)
+            if not isinstance(d, dict) or sec == "prompts":
+                continue
+            keys = []
+            for k, dv in d.items():
+                if not adv_allowed(sec, k):
+                    continue
+                t = ("bool" if isinstance(dv, bool) else "int" if isinstance(dv, int) else "float" if isinstance(dv, float)
+                     else "str" if isinstance(dv, str) else "json")
+                keys.append({"k": k, "v": self.cfg.get(sec, {}).get(k, dv), "d": dv, "t": t,
+                             "h": self._help_cache.get(sec, {}).get(k) or sugo.HELP.get(sec, {}).get(k, "")})
+            if keys:
+                out.append({"sec": sec, "title": titles.get(sec, sec), "keys": keys})
+        defaults = {"esemeny": P_EV, "orjarat": P_WA, "helyszin": P_SC, "kerdes": P_QA}
+        prompts = {k: {"v": (self.cfg.get("prompts") or {}).get(k, ""), "d": v, "h": sugo.HELP["prompts"][k]}
+                   for k, v in defaults.items()}
+        return {"sections": out, "prompts": prompts}
+
     def _test_state(self):
         from . import tesztmod
         st = tesztmod.status(self.cfg)
@@ -478,9 +540,6 @@ class Admin:
         img = self.app._scene_frame(cam)
         if img is None:
             raise AdminError("Nincs még kép a kamerától.")
-        from .helyszin import is_daylight
-        if not is_daylight(img):
-            raise AdminError("Most nincs elég nappali fény – nappal próbáld újra (a rendszer magától is megcsinálja).")
         self.app.pool.submit(self.app._safe, self.app._scene_job, cam, img.copy())
         return {"ok": True, "message": "Az MI értelmezi a helyszínt – kb. fél perc múlva frissítsd az oldalt."}
 
@@ -570,10 +629,11 @@ PAGE = r"""<!doctype html><html lang="hu"><head><meta charset="utf-8">
  <div style="margin-top:8px"><button onclick="addPlate()">+ Új sor</button> <button class="p" onclick="savePlates()">Mentés</button></div></div>
 </section>
 <section id="t-ertesitesek" hidden></section>
+<section id="t-halado" hidden></section>
 <section id="t-rendszer" hidden></section>
 </main><div id="toast"></div>
 <script>
-const TABS=[["attekintes","Áttekintés"],["elo","Élőkép"],["zonak","Kamerák és zónák"],["szemelyek","Személyek"],["ertesitesek","Értesítések"],["rendszer","Rendszer"]];
+const TABS=[["attekintes","Áttekintés"],["elo","Élőkép"],["zonak","Kamerák és zónák"],["szemelyek","Személyek"],["ertesitesek","Értesítések"],["rendszer","Rendszer"],["halado","Haladó"]];
 const PR={0:"csak napló",1:"alacsony",2:"közepes",3:"magas"};
 let S=null, cam=null, polys=[], sel=-1, img=new Image(), drag=-1;
 const $=id=>document.getElementById(id), esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -586,7 +646,7 @@ function tab(id){TABS.forEach(([k])=>{$("t-"+k).hidden=k!==id;document.querySele
  clearInterval(liveT);if(id==="elo"){$("liveGrid").innerHTML=S.cameras.map(c=>`<div class="card"><b>${esc(c.name)}</b> <label style="display:inline;font-size:13px;margin-left:8px"><input type="checkbox" class="lhd" data-c="${esc(c.id)}" ${c.use_main_stream?"checked":""}> 2K</label><img data-c="${esc(c.id)}" class="live"></div>`).join("");
   const tick=()=>document.querySelectorAll("#liveGrid img").forEach(i=>{const hd=document.querySelector(`.lhd[data-c="${i.dataset.c}"]`).checked?"&hd=1":"";const n=new Image();n.onload=()=>i.src=n.src;n.src=`/admin/api/snapshot?cam=${encodeURIComponent(i.dataset.c)}${hd}&t=${Date.now()}`});tick();liveT=setInterval(tick,1000)}}
 $("tabs").innerHTML=TABS.map(([k,v])=>`<button data-t="${k}" onclick="tab('${k}')">${v}</button>`).join("");
-async function load(){S=await api("/admin/api/state");$("ver").textContent="v"+S.version;showRestart(S.restart_needed);renderOverview();renderCams();renderFaces();renderUnknown();renderPlates();renderNotif();renderSystem()}
+async function load(){S=await api("/admin/api/state");$("ver").textContent="v"+S.version;showRestart(S.restart_needed);renderOverview();renderCams();renderFaces();renderUnknown();renderPlates();renderNotif();renderSystem();renderAdvanced()}
 function badge(ok,txt){return `<span class="badge ${ok?"g":"r"}">${esc(txt)}</span>`}
 function camState(c){const a=c.status["elemző_folyam"],hd=c.status["hd_folyam"];if(a!=="OK")return["bad","nem ad képet"];if(S.settings.cameras_hd!==false&&hd==="NINCS KÉP"&&c.use_main_stream)return["warn","HD-kép nélkül"];const ev=c.status["aktív_esemény"];return["ok",ev&&ev!=="-"&&ev!=="–"?"esemény folyamatban":"figyel"]}
 function star(x,y,r,col,glow){return `<circle cx="${x}" cy="${y}" r="${r*3.2}" fill="url(#g${glow})"/><path transform="translate(${x} ${y}) scale(${r/10})" d="M0-10 L2.6-2.6 10 0 2.6 2.6 0 10-2.6 2.6-10 0-2.6-2.6Z" fill="${col}"/>`}
@@ -603,9 +663,12 @@ function sky(){const cs=S.cameras,n=cs.length||1,col={ok:"#9DC1FF",warn:"#F3B562
  const c=S.cloud||{},hb=S.habits||{},U=S.unknown_faces;
  const stats=[[c.calls_24h??"–","MI-elemzés 24 óra alatt"],[c.usd_today!=null?c.usd_today.toFixed(2)+" $":"–","Gemini-költség ma"],[hb.observed!=null?(hb.observed<hb.warmup?Math.floor(hb.observed)+" / "+hb.warmup+" nap":hb.routines.length+" szokás"):"–",hb.observed<hb.warmup?"szokástanulás":"megtanulva"],[U?U.length:"–","ismeretlen arc"]];
  return `<div class="sky"><h1>${title}</h1><p>${sub}</p>${svg}<div class="stat">${stats.map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join("")}</div></div>`}
-function renderOverview(){const st=S.status;let h=sky()+`<div class="card"><h2>Kamerák</h2>`+S.cameras.map(c=>`<p><b>${esc(c.name)}</b> ${badge(c.status["elemző_folyam"]==="OK",c.status["elemző_folyam"])} HD: ${badge(c.status["hd_folyam"]!=="NINCS KÉP",c.status["hd_folyam"])} <span class="hint">${esc(c.status["felbontás"])} · ${c.zones.length+(c.auto_zones||[]).length} zóna${(c.auto_zones||[]).length?" ("+c.auto_zones.length+" MI)":""} · esemény: ${esc(c.status["aktív_esemény"])}</span></p>`).join("")+`</div>`;
+function watchLine(c){const w=(S.watch||{})[c.id];if(!w||!w.ts)return "";const t=new Date(w.ts*1000).toLocaleTimeString("hu-HU",{hour:"2-digit",minute:"2-digit"});
+ const k={bent:"bent",kint:"KINT!",nem_lathato:"nem látszik"}[w.kutya]||w.kutya,g={nyitva:"NYITVA",zarva:"zárva",nem_lathato:"nem látszik"}[w.kapu]||w.kapu;
+ return `<br><span class="hint">Őrjárat ${t}: kutya ${k} · kapu ${g}${w.veszely?" · VESZÉLY":""} – ${esc(w.leiras||"")}</span>`}
+function renderOverview(){const st=S.status;let h=sky()+`<div class="card"><h2>Kamerák</h2>`+S.cameras.map(c=>`<p><b>${esc(c.name)}</b> ${badge(c.status["elemző_folyam"]==="OK",c.status["elemző_folyam"])} HD: ${badge(c.status["hd_folyam"]!=="NINCS KÉP",c.status["hd_folyam"])} <span class="hint">${esc(c.status["felbontás"])} · ${c.zones.length+(c.auto_zones||[]).length} zóna${(c.auto_zones||[]).length?" ("+c.auto_zones.length+" MI)":""} · esemény: ${esc(c.status["aktív_esemény"])}</span>${watchLine(c)}</p>`).join("")+`</div>`;
  if(S.mem.skipped.length||S.mem.shed.length||S.mem.safe_mode)h+=`<div class="card warn"><b>Memóriavédelem${S.mem.safe_mode?" (takarékos mód)":""}:</b> a NAS kevés szabad memóriája miatt nem fut: ${esc(S.mem.skipped.concat(S.mem.shed).join(", "))}. <span class="hint">Más alkalmazás (pl. qBittorrent) memóriájának korlátozása után indítsd újra a szolgáltatást.</span></div>`;
- const gem=S.settings.llm.provider==="gemini",cloudOn=S.cloud&&S.cloud.mode==="cloud";
+ const gem=S.settings.llm.provider==="gemini",cloudOn=!!(S.cloud&&(S.cloud.mode===true||S.cloud.mode==="cloud"));
  const svc=[["E-mail",S.secrets.smtp,S.secrets.smtp?"beállítva":"nincs beállítva"],
   ["MI-elemzés",S.settings.llm.provider==="none"||S.secrets.cloudflare||S.secrets.gemini,gem?"Gemini":S.settings.llm.provider==="none"?"helyi":"Cloudflare"],
   ["Arcfelismerés",S.features.faces,S.features.faces?"be":"ki"],
@@ -615,6 +678,7 @@ function renderOverview(){const st=S.status;let h=sky()+`<div class="card"><h2>K
   ["Előszűrés",true,S.features.detector==="rknn"?"NPU":"CPU"]];
  h+=`<div class="card"><div class="row" style="align-items:center"><h2 style="flex:3;margin:0">Szolgáltatások</h2><div style="flex:2;text-align:right"><a href="/admin/setup"><button>Fiókok és kamerák beállítása</button></a></div></div>
  <div class="svc">${svc.map(([l,ok,t])=>`<div><span>${l}</span>${badge(ok,t)}</div>`).join("")}</div>
+ ${S.cloud&&S.cloud.errors_24h?`<div class="card warn" style="margin:10px 0"><b>Az MI ${S.cloud.errors_24h}× nem válaszolt az elmúlt 24 órában.</b> Utolsó hiba (${new Date(S.cloud.last_error_ts*1000).toLocaleTimeString("hu-HU",{hour:"2-digit",minute:"2-digit"})}): <code>${esc(S.cloud.last_error)}</code></div>`:""}
  <p class="hint">${gem?`Gemini ma: ${(S.cloud.usd_today||0).toFixed(3)} $ / ${S.settings.llm.max_usd_per_day} $ napi plafon, ${S.cloud.calls_24h} elemzés 24 óra alatt.`:`Felhőkeret ma: ${Math.round(S.budget.used)} / ${S.settings.llm.daily_neuron_budget} Neuron (${S.budget.calls} hívás).`} Memória: ${esc(st["memória_mb"])} MB.</p></div>`;
  h+=`<div class="card"><h2>Legutóbbi események</h2>`+(S.recent.map(e=>`<p><a href="/event/${esc(e.id)}">${esc(e.time)} · ${esc(e.camera)} · ${esc(e.title)}</a> <span class="hint">${PR[e.priority]}</span></p>`).join("")||"<p class=hint>Még nincs esemény.</p>")+`</div>`;$("t-attekintes").innerHTML=h}
 // ---------------- zónák
@@ -772,6 +836,36 @@ async function saveHz(){const b=id=>$(id).value==="1";await api("/admin/api/sett
  behavior:{fall:b("hzFall"),fight:b("hzFight"),weapon:b("hzWeap")},verify_with_llm:b("hzVer"),notify_unverified:b("hzUnv")}});await load()}
 async function saveCloud(){const b={analysis:{mode:$("anMode").value},cloud:{context:$("clCtx").value,max_calls_per_day:+$("clMax").value,max_images:+$("clImg").value}};if($("gmM")){b.llm={gemini_model:$("gmM").value,max_usd_per_day:+$("gmCap").value,escalate:$("gmEsc").value==="1",escalation_model:$("gmEscM").value};Object.assign(b.cloud,{video:$("clVid").value==="1",audio:$("clAud").value==="1",day_context:$("clDay").value==="1"})}await api("/admin/api/settings",b);await load()}
 async function saveLearn(){await api("/admin/api/settings",{learning:{enabled:$("lnOn").value==="1"},linking:{enabled:$("lkOn").value==="1",window_seconds:+$("lkWin").value},search:{use_llm:$("srLlm").value==="1"}});await load()}
+// ---------------- haladó
+const advOpen=new Set();
+function fmt(v){return v!==null&&typeof v==="object"?JSON.stringify(v):String(v)}
+function advInput(sec,x){const a=`data-s="${sec}" data-k="${x.k}" data-t="${x.t}"`,v=x.v;
+ if(x.t==="bool")return `<select ${a}><option value="1" ${v?"selected":""}>igen</option><option value="0" ${!v?"selected":""}>nem</option></select>`;
+ if(x.t==="json")return `<textarea ${a} rows="${Math.min(8,2+Math.ceil(fmt(v).length/60))}" spellcheck="false" class="mono">${esc(JSON.stringify(v,null,1))}</textarea>`;
+ return `<input ${a} ${x.t==="str"?"":'type="number" step="any"'} value="${esc(v??"")}">`}
+function renderAdvanced(){const A=S.advanced;if(!A)return;
+ const chg=s=>s.keys.filter(x=>fmt(x.v)!==fmt(x.d)).length;
+ let h=`<div class="card"><h2>Haladó beállítások</h2><p class="hint">A program összes beállítása, kódmódosítás nélkül. Mentéskor azonnal érvényes; ahol újraindítás kell, azt a felület jelzi. Az alapértéktől eltérő sorok ki vannak emelve, a ↺ gomb visszaállítja az alapértéket. Jelszavak, API-kulcsok és fájlútvonalak itt nem állíthatók (azok a „Fiókok és kamerák” varázslóban vannak).</p>
+ <input id="advQ" placeholder="Keresés a beállítások között (pl. éjszaka, klip, arc)" oninput="advFilter()" style="width:100%"></div>`;
+ const P=A.prompts,pm=Object.values(P).filter(p=>p.v).length;
+ h+=`<details class="card adv" data-sec="prompts" ${advOpen.has("prompts")?"open":""} ontoggle="advTog(this)"><summary><b>MI-utasítások</b> <span class="hint">${pm?pm+" módosítva":"beépített szövegek"}</span></summary>
+ <p class="hint">Ezek alapján dönt és fogalmaz az MI. A válasz JSON-formátumát leíró részt hagyd meg, különben a program nem tudja értelmezni a választ – ilyenkor a helyi tartalék lép életbe.</p>
+ ${Object.entries(P).map(([k,p])=>`<h3>${esc(p.h)} ${p.v?'<span class="badge y">módosítva</span>':'<span class="hint">beépített</span>'}</h3><textarea id="pr_${k}" rows="14" class="mono" spellcheck="false">${esc(p.v||p.d)}</textarea>
+ <p><button class="p" onclick="prSave('${k}')">Mentés</button> <button onclick="prReset('${k}')">Beépített visszaállítása</button></p>`).join("")}</details>`;
+ h+=A.sections.map(s=>`<details class="card adv" data-sec="${s.sec}" ${advOpen.has(s.sec)?"open":""} ontoggle="advTog(this)"><summary><b>${esc(s.title)}</b> <span class="hint">${chg(s)?chg(s)+" módosítva":""}</span></summary>
+ <div class="advrows">${s.keys.map(x=>`<div class="advrow ${fmt(x.v)!==fmt(x.d)?"chg":""}" data-q="${esc((s.sec+" "+x.k+" "+x.h+" "+s.title).toLowerCase())}"><div><code>${x.k}</code><div class="hint">${esc(x.h||"")}</div><div class="hint">alap: ${esc(fmt(x.d)).slice(0,160)}</div></div><div>${advInput(s.sec,x)}</div><div><button title="Alapérték visszaállítása" onclick="advReset('${s.sec}','${x.k}')">↺</button></div></div>`).join("")}</div>
+ <p><button class="p" onclick="advSave('${s.sec}')">Mentés</button></p></details>`).join("");
+ $("t-halado").innerHTML=h;advFilter()}
+function advTog(d){d.open?advOpen.add(d.dataset.sec):advOpen.delete(d.dataset.sec)}
+function advFilter(){const q=($("advQ")||{}).value?.toLowerCase().trim()||"";document.querySelectorAll("#t-halado details.adv").forEach(d=>{let any=false;d.querySelectorAll(".advrow").forEach(r=>{const m=!q||r.dataset.q.includes(q);r.hidden=!m;any=any||m});d.hidden=q&&!any&&d.dataset.sec!=="prompts";if(q&&any)d.open=true})}
+function advVal(el){const t=el.dataset.t,v=el.value;if(t==="bool")return v==="1";if(t==="int"||t==="float")return v===""?null:Number(v);if(t==="json")return JSON.parse(v);return v}
+async function advSave(sec){const body={},sc=S.advanced.sections.find(s=>s.sec===sec);
+ for(const el of document.querySelectorAll(`#t-halado [data-s="${sec}"]`)){let v;try{v=advVal(el)}catch(e){toast(`Hibás JSON: ${el.dataset.k}`,1);return}
+  const cur=sc.keys.find(x=>x.k===el.dataset.k);if(fmt(v)!==fmt(cur.v))(body[sec]=body[sec]||{})[el.dataset.k]=v}
+ if(!body[sec]){toast("Nincs változás");return}try{await api("/admin/api/settings",body)}catch(e){return}await load()}
+async function advReset(sec,k){const x=S.advanced.sections.find(s=>s.sec===sec).keys.find(x=>x.k===k);try{await api("/admin/api/settings",{[sec]:{[k]:x.d}})}catch(e){return}await load()}
+async function prSave(k){const p=S.advanced.prompts[k],v=$("pr_"+k).value;try{await api("/admin/api/settings",{prompts:{[k]:v.trim()===p.d.trim()?"":v}})}catch(e){return}await load()}
+async function prReset(k){if(!confirm("Visszaállítod a beépített utasítást?"))return;try{await api("/admin/api/settings",{prompts:{[k]:""}})}catch(e){return}await load()}
 function testPanel(){const T=S.test;if(!T)return `<h3 style="margin-top:0">Teszt mód</h3><p class="hint">A Gemini a legerősebb modellt (3.8 Flash), nagy felbontást, mélyebb gondolkodást, 6 képet kap, és helyi előszűrés nélkül minden mozgást lát. Közben az olcsó Flash-Lite árnyékban is dönt, így a végén kiderül, kell-e a drága modell. Napi plafon: 10 $ (becslés: eseményenként 3–6 cent). Lejártakor minden magától visszaáll.</p>
  <div class="row" style="align-items:end"><div><label>Időtartam (nap)</label><input id="tDays" type="number" min="1" max="30" value="7"></div><div><button class="p" onclick="testStart()">Teszt mód indítása</button></div></div>`;
  const R=T.report,pct=(a,b)=>b?Math.round(100*a/b)+"%":"–";
@@ -810,6 +904,12 @@ main{padding:30px 36px 60px;max-width:1120px;width:100%}
 section>.card:first-child{margin-top:0}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:18px 20px;margin:0 0 16px}
 .card.test{background:var(--deep);margin-top:14px}
+details.adv>summary{cursor:pointer;list-style:none;display:flex;gap:10px;align-items:baseline}details.adv>summary::-webkit-details-marker{display:none}
+details.adv>summary:before{content:"▸";color:var(--mut);transition:transform .15s}details.adv[open]>summary:before{transform:rotate(90deg)}
+.advrow{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr) auto;gap:14px;align-items:start;padding:12px 0 12px 12px;border-bottom:1px solid var(--line)}
+.advrow.chg{border-left:3px solid var(--pollux);padding-left:9px}.advrow>div:nth-child(2)>*{width:100%}
+.advrow code{font-size:13.5px;color:var(--ink)}.mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;width:100%}
+@media (max-width:900px){.advrow{grid-template-columns:1fr auto}.advrow>div:nth-child(2){grid-column:1/-1;grid-row:2}}
 .card.warn,#restart{background:#F3B5621A;border-color:#F3B56266}
 #restart{display:none}
 .card h2:first-child{margin-top:0}

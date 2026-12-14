@@ -415,6 +415,7 @@ class CloudAnalyzer:
     """A felhős MI hívása (a Describer szolgáltatóit és keretkezelését használja)."""
 
     def __init__(self, cfg: dict, describer, store):
+        self.errors: collections.deque = collections.deque(maxlen=50)   # (idő, hibaüzenet) – az admin mutatja
         self.cfg = cfg
         self.d = describer
         self.store = store
@@ -439,29 +440,33 @@ class CloudAnalyzer:
         cc = self.cfg["cloud"]
         facts, tokens = build_facts(s, zones, names, night, cc.get("context", ""), negative_examples(self.store), extra)
         imgs = [_jpeg_b64(self.d.redact(img), int(self.d.cfg["image_max_side"])) for img in frames]
+        SYS = (self.cfg.get("prompts") or {}).get("esemeny") or SYSTEM
         labels = [f"{i + 1}. állókép" + (f" ({dt.datetime.fromtimestamp(stamps[i]):%H:%M:%S})" if stamps and i < len(stamps) else "")
                   for i in range(len(imgs))]
         gem = self.d.cfg["provider"] == "gemini"
         try:
             if gem:
                 try:
-                    text, cost = self.d._gemini(facts, imgs, SYSTEM, media=media, labels=labels)
-                except RuntimeError as exc:
-                    if not media or "HTTP 4" not in str(exc):
+                    text, cost = self.d._gemini(facts, imgs, SYS, media=media, labels=labels)
+                except Exception as exc:
+                    if not media:
                         raise
-                    log.warning("A klip/hang elutasítva (%s) – újra csak állóképekkel", exc)
+                    # elutasított vagy túl lassú videós kérés: újra csak állóképekkel (kisebb, gyorsabb)
+                    log.warning("Videós elemzés sikertelen (%s) – újra csak állóképekkel", str(exc)[:160])
                     media = None
-                    text, cost = self.d._gemini(facts, imgs, SYSTEM, labels=labels)
+                    text, cost = self.d._gemini(facts, imgs, SYS, labels=labels)
             else:
-                text, cost = self.d._cloudflare(facts, imgs, SYSTEM)
+                text, cost = self.d._cloudflare(facts, imgs, SYS)
                 self.d.budget.add(cost)
             self.calls_today.append(time.time())
         except Exception as exc:
             log.warning("Felhős elemzés sikertelen: %s", exc)
+            self.errors.append((time.time(), str(exc)[:300]))
             return None
         r = parse_result(text)
         if r is None:
             log.warning("A felhős MI válasza nem értelmezhető: %s", (text or "")[:200])
+            self.errors.append((time.time(), "értelmezhetetlen válasz: " + (text or "")[:200]))
             return None
         r["model"] = self.d.cfg.get("gemini_model") if gem else "cloudflare"
         r["cost"] = cost
@@ -472,7 +477,7 @@ class CloudAnalyzer:
                     f"{r['priority']}, értesítés {'igen' if r['notify'] else 'nem'}, indok: {r['reason']}. "
                     "Nézd át alaposan, és a saját önálló döntésedet add meg – ha téves riasztás, mondd ki.")
             try:
-                text2, cost2 = self.d._gemini(facts + hint, imgs, SYSTEM, media=media, labels=labels,
+                text2, cost2 = self.d._gemini(facts + hint, imgs, SYS, media=media, labels=labels,
                                               model=llm["escalation_model"])
                 r2 = parse_result(text2)
             except Exception as exc:
@@ -494,7 +499,7 @@ class CloudAnalyzer:
         shadow = llm.get("shadow_model")
         if gem and shadow and shadow != r.get("model") and self.d.available():
             try:                                        # teszt: az árnyékmodell döntése csak naplózásra
-                t3, c3 = self.d._gemini(facts, imgs, SYSTEM, media=media, labels=labels, model=shadow)
+                t3, c3 = self.d._gemini(facts, imgs, SYS, media=media, labels=labels, model=shadow)
                 r3 = parse_result(t3)
                 r["cost"] = r.get("cost", 0) + c3
                 if r3 is not None:

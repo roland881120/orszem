@@ -246,7 +246,7 @@ class Describer:
         for g in tries:                               # ha a modell nem ismeri a kiegészítőket, nélkülük újra
             body = {"system_instruction": {"parts": [{"text": system}]},
                     "contents": [{"role": "user", "parts": parts}], "generationConfig": g}
-            r = self.session.post(url, json=body, timeout=self.cfg["timeout_seconds"] + (15 if media else 0),
+            r = self.session.post(url, json=body, timeout=self.cfg["timeout_seconds"] + (30 if media else 0),
                                   headers={"x-goog-api-key": key})
             if r.status_code != 400 or g is tries[-1]:
                 break

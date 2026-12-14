@@ -25,7 +25,7 @@ class Mailer:
         self._last_by_key: dict[str, float] = {}
         self._lock = threading.Lock()
 
-    def allowed(self, key: str, priority: int, hazard: bool = False) -> bool:
+    def allowed(self, key: str, priority: int, hazard: bool = False, urgent: bool = False) -> bool:
         """Árasztás elleni védelem. Csak a valódi veszélyjelzés (tűz, füstjelző, üvegtörés, megerősített
         dulakodás…) kerüli meg a korlátokat; a magas prioritású, de nem veszélyes esemény (pl. ácsorgás)
         is beleszámít az óránkénti keretbe és a várakozási időbe."""
@@ -33,6 +33,15 @@ class Mailer:
         with self._lock:
             while self._sent and now - self._sent[0] > 3600:
                 self._sent.popleft()
+            if urgent and not hazard:
+                # életvédelmi riasztás (gyerek, nagymama, kutya, behatolás – 3-as prioritás): nincs óránkénti korlát,
+                # csak rövid szünet ugyanarra a kamerára és típusra, hogy egy esemény ne küldjön levélzuhatagot
+                last = self._last_by_key.get(key, 0)
+                if now - last < float(self.cfg.get("urgent_gap_seconds", 60)):
+                    return False
+                self._last_by_key[key] = now
+                self._sent.append(now)
+                return True
             if len(self._sent) >= int(self.cfg["max_per_hour"]) and not hazard:
                 log.warning("Óránkénti e-mail-korlát elérve – csak naplózás")
                 return False

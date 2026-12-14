@@ -274,7 +274,8 @@ class WebServer:
         if q and qs.get("pontos") != "1" and self.app is not None:
             from .kerdes import answer, is_question
             if is_question(q):
-                a = answer(self.app.describer, self.store, q, getattr(self.app, "habits", None))
+                a = answer(self.app.describer, self.store, q, getattr(self.app, "habits", None),
+                           system=(self.cfg.get("prompts") or {}).get("kerdes", ""))
                 if a and a["valasz"]:
                     refs = ""
                     for eid in a["esemenyek"]:

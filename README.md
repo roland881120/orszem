@@ -9,6 +9,18 @@ admin felület. Arcfelismerés, helyszín-értelmezés és szokástanulás helyb
 A belső csomagnév és a Docker-image neve marad `orszem` (`ghcr.io/roland881120/orszem`), így a meglévő
 telepítés változtatás nélkül frissíthető.
 
+## 1.10 újdonságai: őrjárat és életvédelmi riasztás
+
+- Őrjárat: 10 percenként (Haladó → Őrjárat) minden kamera aktuális képét megnézi az MI, mozgástól függetlenül:
+  a kutya a telken kívül van-e (azonnali levél), nyitva maradt-e a kapu (két ellenőrzés után levél, ha a kutya
+  az udvaron van: azonnali), van-e veszély (földön fekvő ember, gyerek egyedül a medencénél stb.). Olcsó modellel.
+- A 3-as prioritású (életvédelmi) riasztásokra nem vonatkozik az óránkénti levélkorlát, és a szokások vagy a
+  visszajelzések sem tompíthatják őket; ugyanarról legfeljebb percenként egy levél megy.
+- Helyszín-értelmezés éjjel is (infrás képből), ha még nincs; az első nappal pontosítja.
+- Ha az MI nem válaszol: egyszer újrapróbálja videó nélkül; a helyi tartalék csak ismeretlen személynél jelez,
+  minden más csak naplóbejegyzés. Az áttekintés kiírja az MI-hibák számát és az utolsó hibaüzenetet.
+- Haladó lap: a program minden beállítása és az MI-utasítások szerkeszthetők a felületen.
+
 ## 1.8 újdonságai: Gemini Guard
 
 - Új név, logó (a ♊ Ikrek-jel a két ikercsillaggal, Castor és Pollux) és sötét, modern admin felület,

@@ -195,10 +195,10 @@ def test_scene_analyzer_due_daylight_and_apply():
     assert not cam.auto_zones and not cam.zones.zones
     noon = dt.datetime(2026, 12, 16, 11, 0).timestamp()
     night = dt.datetime(2026, 12, 16, 22, 0).timestamp()
-    assert app.scene_ai.due("k1", noon) and not app.scene_ai.due("k1", night)
+    assert app.scene_ai.due("k1", noon) and app.scene_ai.due("k1", night)     # még nincs: éjjel is
     app.describer._gemini = lambda facts, imgs, system: (SCENE_JSON, 0.001)
     dark = np.full((360, 640, 3), 20, np.uint8)
-    assert app.scene_ai.analyze("k1", dark, noon) is None                  # sötét/IR kép: elhalasztja
+    assert app.scene_ai.analyze("k1", dark, noon)["night"]                 # infrás kép: éjjeli értelmezés (nappal pontosítja)
     day = np.zeros((360, 640, 3), np.uint8)
     day[:] = (60, 160, 90)
     day[:150] = (200, 170, 120)

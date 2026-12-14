@@ -141,7 +141,7 @@ DEFAULTS: dict[str, Any] = {
         "image_max_side": 768,
         "redact_faces": False,            # arcok kitakarása a felhőbe küldött képeken/klipen (admin: MI-szolgáltatás)
         "redact_plates": False,
-        "timeout_seconds": 45,
+        "timeout_seconds": 90,
         "extra_body": {"chat_template_kwargs": {"enable_thinking": False}},
         "min_priority": 1,
     },
@@ -155,6 +155,7 @@ DEFAULTS: dict[str, Any] = {
         "from_addr": "",
         "to_addrs": [],
         "subject_prefix": "Gemini Guard",
+        "urgent_gap_seconds": 60,         # 3-as prioritású (életvédelmi) riasztások közti legkisebb szünet azonos kamerán és típusnál
         "min_priority": 2,
         "max_attachments": 4,
         "max_per_hour": 12,
@@ -271,6 +272,22 @@ DEFAULTS: dict[str, Any] = {
         "guard": True,                    # memóriavédelem (induláskori tervezés + vészlekapcsolás)
         "reserve_mb": 350,                # ennyi szabad memóriát mindig meghagy a NAS-nak
         "low_watermark_mb": 150,          # ha a NAS szabad memóriája ez alá esik: funkciók lekapcsolása
+    },
+    "watch": {
+        # Őrjárat (orjarat.py): rendszeres ellenőrzés mozgástól függetlenül – kutya kint?, kapu nyitva?, veszély?
+        "enabled": True,
+        "interval_minutes": 10,           # ellenőrzés ennyi percenként (kameránként egy kép)
+        "model": "gemini-3.1-flash-lite", # olcsó modell elég hozzá
+        "cameras": [],                    # üres = minden kamera; különben kameranevek vagy azonosítók listája
+        "gate_alert_checks": 2,           # ennyi egymást követő ellenőrzésen nyitott kapu → levél
+        "repeat_minutes": 15,             # ugyanarról a riasztásról legfeljebb ennyi percenként
+    },
+    "prompts": {
+        # Az MI-nek szóló utasítások. Üres = a beépített szöveg (admin → Haladó → MI-utasítások).
+        "esemeny": "",
+        "helyszin": "",
+        "kerdes": "",
+        "orjarat": "",
     },
 }
 
@@ -390,14 +407,61 @@ def load_overlay(config_path: str) -> dict:
         return yaml.safe_load(fh) or {}
 
 
-def clean_overlay(ov: dict) -> dict:
-    """Csak az engedélyezett kulcsok maradnak (az admin felület nem írhat felül mást)."""
+_ADV_DENY = re.compile(r"password|api_key|token|secret|account_id|username")
+
+
+def adv_allowed(sec: str, key: str) -> bool:
+    """Az admin felületről (Haladó lap) állítható-e: minden beállítás, kivéve a titkokat, a fájlútvonalakat
+    és a belépést/portot (ezeket a beállító varázsló kezeli)."""
+    if key in OVERLAY_ALLOWED.get(sec, ()):
+        return True
+    d = DEFAULTS.get(sec)
+    if not isinstance(d, dict) or key not in d or sec in ("web",):
+        return False
+    if _ADV_DENY.search(key):
+        return False
+    v = d[key]
+    return not (isinstance(v, str) and v.startswith("/"))
+
+
+def defaults_help() -> dict:
+    """A DEFAULTS soraihoz írt magyar megjegyzések (szekció → kulcs → szöveg) az admin Haladó lapjához."""
     out: dict = {}
-    for sec, keys in OVERLAY_ALLOWED.items():
-        if isinstance(ov.get(sec), dict):
-            d = {k: v for k, v in ov[sec].items() if k in keys}
-            if d:
-                out[sec] = d
+    try:
+        src = open(__file__, encoding="utf-8").read()
+        body = src[src.index("DEFAULTS"):src.index("\nOVERLAY_NAME")]
+    except Exception:
+        return out
+    sec, pending = None, []
+    for line in body.splitlines():
+        m = re.match(r'^    "(\w+)":\s*\{', line)
+        if m:
+            sec, pending = m.group(1), []
+            continue
+        c = re.match(r"^\s+#\s?(.*)$", line)
+        if c and sec:
+            pending.append(c.group(1).strip())
+            continue
+        m = re.match(r'^        "(\w+)":[^#]*?(?:#\s?(.*))?$', line)
+        if m and sec:
+            txt = (m.group(2) or "").strip() or " ".join(pending)
+            if txt:
+                out.setdefault(sec, {})[m.group(1)] = txt
+            pending = []
+        elif line.strip() and not c:
+            pending = []
+    return out
+
+
+def clean_overlay(ov: dict) -> dict:
+    """Csak az engedélyezett kulcsok maradnak (titkok, útvonalak, belépés nem írható felül innen)."""
+    out: dict = {}
+    for sec, val in ov.items():
+        if sec == "cameras" or not isinstance(val, dict):
+            continue
+        d = {k: v for k, v in val.items() if adv_allowed(sec, k)}
+        if d:
+            out[sec] = d
     if isinstance(ov.get("cameras"), dict):
         cams = {}
         for cid, c in ov["cameras"].items():

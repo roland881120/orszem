@@ -300,6 +300,8 @@ class App:
         self.describer.detector = self.detector
         self.cloud = C.CloudAnalyzer(cfg, self.describer, self.store)
         self.habits = Habits(cfg, self.store)
+        from .orjarat import Watch
+        self.watch = Watch(self)
         self.unknown = UnknownFaces(cfg, cfg["data_dir"]) if (self.faces is not None and self.cloud_mode) else None
         self.scenes = SceneStore(cfg["data_dir"])
         self.scene_ai = SceneAnalyzer(cfg, self.describer, self.scenes)
@@ -497,8 +499,9 @@ class App:
         if not r or not r["notify"] or r["priority"] < 3:
             return
         hazard = r["cat"] in C.HAZARD_CATS
-        if not self.notify_ok(r["priority"], hazard=hazard) or not self.mailer.allowed(
-                f"cloud:{cam.id}:{r['cat']}", r["priority"], hazard=hazard):
+        urgent = r["priority"] >= 3
+        if not self.notify_ok(r["priority"], hazard=hazard or urgent) or not self.mailer.allowed(
+                f"cloud:{cam.id}:{r['cat']}", r["priority"], hazard=hazard, urgent=urgent):
             return
         s.flags.add("interim_sent")
         ev = {"id": s.id, "camera": cam.name, "start_ts": s.start, "title": r["title"] + " (folyamatban)",
@@ -552,7 +555,8 @@ class App:
                 r["_clip"] = minfo.get("_clip_bytes")
         if r is None:                                 # MI nem elérhető: óvatos helyi tartalék
             person = "person" in objs or bool(names)
-            prio = (2 if night else 1) if person else (1 if objs else 0)
+            # csak az ismeretlen személy számít; jármű/állat/árnyék MI nélkül csak naplóbejegyzés
+            prio = (2 if night else 1) if (person and not names) else 0
             r = {"cat": "ismeros" if names else ("szemely" if person else "semmi"),
                  "priority": prio, "notify": bool(cc.get("fallback_notify", True)) and prio >= 2,
                  "title": "Mozgás a saját területen" + (" – személy" if person else ""),
@@ -566,7 +570,7 @@ class App:
             r["cat"] = "ismeros"
         kinds = [C.KIND_OF[r["cat"]]]
         adj, why = self.learner.priority_adjust(cam.id, kinds, [], night)
-        if adj and not hazard and prio > 0:
+        if adj and not hazard and prio > 0 and not (adj < 0 and prio >= 3):   # életvédelmi riasztást nem tompít
             prio = max(0, prio + adj)
             r["reason"] = (r["reason"] + " · " if r["reason"] else "") + why
         # tanult szokások: megszokott → csendes, szokatlan → éberebb (veszélyre és gyanúsra nem hat)
@@ -652,7 +656,9 @@ class App:
                  f", szokás: {h_state}" if h_state else "", ev["description"])
         sent = "interim_sent" in s.flags
         if (r["notify"] or hazard) and not sent:
-            if self.notify_ok(prio, hazard=hazard) and self.mailer.allowed(f"cloud:{cam.id}:{r['cat']}", prio, hazard=hazard):
+            urgent = prio >= 3
+            if self.notify_ok(prio, hazard=hazard or urgent) and self.mailer.allowed(
+                    f"cloud:{cam.id}:{r['cat']}", prio, hazard=hazard, urgent=urgent):
                 msg = self.mailer.event_message(ev, [_resize_jpeg(j) for j in jpgs], jpgs, self.web_url)
                 if self.mailer.send(msg):
                     self.store.mark_notified(s.id)
@@ -1045,6 +1051,10 @@ class App:
             except Exception as exc:
                 log.warning("Teszt mód lejárat-ellenőrzés hiba: %s", exc)
         if self.cloud_mode:
+            try:
+                self.watch.tick(now)
+            except Exception as exc:
+                log.warning("Őrjárat hiba: %s", exc)
             for c in self.cameras:
                 if self.scene_ai.due(c.id, now):
                     img = self._scene_frame(c)

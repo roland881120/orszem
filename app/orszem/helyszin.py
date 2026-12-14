@@ -198,25 +198,33 @@ class SceneAnalyzer:
         now = now or time.time()
         if now - self.last_try.get(cam_id, 0) < float(self.sc.get("retry_hours", 6)) * 3600:
             return False
-        h = dt.datetime.fromtimestamp(now).hour
-        if not 9 <= h < 15:                    # legjobb, árnyékmentesebb nappali fény
-            return False
         s = self.store.load(cam_id)
-        return s is None or now - float(s.get("ts", 0)) >= float(self.sc.get("refresh_days", 7)) * 86400
+        if s is None:
+            return True                        # még nincs értelmezés: akár éjjel (infrás képből) is
+        if s.get("night"):                     # éjjeli értelmezés: az első nappal pontosítjuk
+            return 9 <= dt.datetime.fromtimestamp(now).hour < 15
+        h = dt.datetime.fromtimestamp(now).hour
+        if not 9 <= h < 15:                    # frissítés a legjobb nappali fényben
+            return False
+        return now - float(s.get("ts", 0)) >= float(self.sc.get("refresh_days", 7)) * 86400
 
     def analyze(self, cam_id: str, img: np.ndarray, now: float | None = None) -> dict | None:
         from .describe import _jpeg_b64
         self.last_try[cam_id] = now or time.time()
-        if not is_daylight(img):
-            log.info("[%s] Helyszín-értelmezés elhalasztva: nem nappali kép", cam_id)
+        night = not is_daylight(img)
+        old = self.store.load(cam_id)
+        if night and old is not None and not old.get("night"):
+            log.info("[%s] Helyszín-értelmezés: van nappali értelmezés, éjjeli képpel nem írom felül", cam_id)
             return None
         b = _jpeg_b64(self.d.redact(img), max(1280, int(self.d.cfg["image_max_side"])))
-        facts = "Értelmezd a helyszínt ezen a képen."
+        facts = "Értelmezd a helyszínt ezen a képen." + (
+            " Ez éjjeli, infravörös (fekete-fehér) kép – a területeket a formák alapján határold le." if night else "")
+        system = (self.cfg.get("prompts") or {}).get("helyszin") or SCENE_SYSTEM
         try:
             if self.d.cfg["provider"] == "gemini":
-                text, _ = self.d._gemini(facts, [b], SCENE_SYSTEM)
+                text, _ = self.d._gemini(facts, [b], system)
             else:
-                text, cost = self.d._cloudflare(facts, [b], SCENE_SYSTEM)
+                text, cost = self.d._cloudflare(facts, [b], system)
                 self.d.budget.add(cost)
         except Exception as exc:
             log.warning("[%s] Helyszín-értelmezés sikertelen: %s", cam_id, exc)
@@ -226,6 +234,7 @@ class SceneAnalyzer:
             log.warning("[%s] Helyszín-értelmezés: a válasz nem használható: %s", cam_id, (text or "")[:200])
             return None
         res["ts"] = now or time.time()
+        res["night"] = night
         res["size"] = [int(img.shape[1]), int(img.shape[0])]
         self.store.save(cam_id, res)
         log.info("[%s] Helyszín értelmezve: %d terület – %s", cam_id, len(res["zones"]), res["leiras"])

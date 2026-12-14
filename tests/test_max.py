@@ -285,3 +285,39 @@ def test_test_mode_start_shadow_report_and_expiry():
     assert tesztmod.check_expiry(adm, time.time() + 8 * 86400)
     assert app.cfg["llm"]["gemini_model"] == "gemini-3.1-flash-lite" and app.cfg["cloud"]["prefilter"] is True
     assert not app.cfg["llm"]["shadow_model"] and adm.state()["test"] is None
+
+
+def test_advanced_settings_everything_editable():
+    tmp = tempfile.mkdtemp()
+    cfg, p = _cfg(tmp)
+    app = M.App(cfg, p)
+    adm = app.web.admin
+    A = adm.state()["advanced"]
+    secs = {s["sec"]: {x["k"]: x for x in s["keys"]} for s in A["sections"]}
+    assert "habits" in secs and "warmup_days" in secs["habits"] and secs["habits"]["warmup_days"]["h"]
+    assert "gemini_api_key" not in secs["llm"] and "known_dir" not in secs["faces"] and set(secs["web"]) == {"public_url"}
+    assert A["prompts"]["esemeny"]["d"].startswith("Egy magyar családi ház")
+    # bármely (nem titkos) kulcs állítható, típushelyesen, és azonnal érvényes
+    r = adm.save_settings({"habits": {"warmup_days": "3"}, "cloud": {"clip_fps": "3.5", "prefilter": "0"},
+                           "events": {"night_hours": [21, 7]}, "prompts": {"esemeny": "SAJÁT UTASÍTÁS (JSON: kategoria, prioritas)"}})
+    assert r["ok"] and app.cfg["habits"]["warmup_days"] == 3 and app.cfg["cloud"]["clip_fps"] == 3.5
+    assert app.cfg["cloud"]["prefilter"] is False and app.cfg["events"]["night_hours"] == [21, 7]
+    assert load_config(p)["habits"]["warmup_days"] == 3                  # tartósan mentve
+    import pytest as _pt
+    from orszem.admin import AdminError
+    with _pt.raises(AdminError):
+        adm.save_settings({"events": {"night_hours": "22-6"}})
+    adm.save_settings({"llm": {"gemini_api_key": "LOPOTT"}, "faces": {"known_dir": "/etc"}})
+    assert app.cfg["llm"]["gemini_api_key"] == "k" and app.cfg["faces"]["known_dir"] != "/etc"
+    # a saját utasítás tényleg az MI-hez megy
+    sent = {}
+    app.describer._gemini = lambda facts, imgs, system="", **k: (sent.setdefault("sys", system), (
+        '{"kategoria":"semmi","prioritas":0,"ertesites":false,"cim":"x","leiras":"y"}', 0.0))[1]
+    app.cloud.analyze(_session(5), [np.full((360, 640, 3), 90, np.uint8)], [], False, app.cameras[0].zones)
+    assert sent["sys"].startswith("SAJÁT UTASÍTÁS")
+    adm.save_settings({"prompts": {"esemeny": ""}})
+    app.cloud.analyze(_session(5), [np.full((360, 640, 3), 90, np.uint8)], [], False, app.cameras[0].zones)
+    assert sent["sys"].startswith("SAJÁT")  # setdefault: az első marad – külön ellenőrzés:
+    sent.clear()
+    app.cloud.analyze(_session(5), [np.full((360, 640, 3), 90, np.uint8)], [], False, app.cameras[0].zones)
+    assert sent["sys"].startswith("Egy magyar családi ház")

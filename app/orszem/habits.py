@@ -234,7 +234,7 @@ class Habits:
     def adjust(self, r: dict, a: dict, names: list, night: bool) -> tuple[int, bool, int, str]:
         """Az MI döntésének igazítása a szokásokhoz. Visszaad: (prioritás, értesítés, irány, indok)."""
         prio, notify, cat = int(r["priority"]), bool(r["notify"]), r["cat"]
-        if cat in NEVER_ROUTINE or prio == 0 or a["state"] in ("tanul", "alkalmi"):
+        if cat in NEVER_ROUTINE or prio == 0 or prio >= 3 or a["state"] in ("tanul", "alkalmi"):
             return prio, notify, 0, ""
         if a["state"] == "megszokott":
             if night and cat == "szemely" and not names and prio >= 2 and not (a["freq"] >= 0.6 and a["days"] >= 8):
