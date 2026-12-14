@@ -170,3 +170,54 @@ def test_scene_at_night_when_none_and_refresh_by_day():
     assert not app.scene_ai.due("k1", night + 3600)       # éjjel nem írja újra
     morning = dt.datetime(2026, 12, 15, 10, 0).timestamp()
     assert app.scene_ai.due("k1", morning)                # első nappal pontosítja
+
+
+def test_analysis_images_written_and_shown():
+    app, cam, sent = _app()
+
+    class D:
+        def __init__(self, label, box, score=0.8):
+            self.label, self.box, self.score = label, box, score
+
+    class Det:
+        name = "teszt"
+
+        def detect(self, img):
+            return [D("person", (0.4, 0.4, 0.5, 0.9)), D("car", (0.0, 0.0, 0.2, 0.1))]
+    app.detector = Det()
+    app.cloud.analyze = lambda *a, **k: {"cat": "szemely", "priority": 1, "notify": False, "title": "Valaki",
+                                         "text": "x", "reason": "", "tag": "", "look": "",
+                                         "box": {"img": 0, "box": [400, 400, 900, 500]}}
+    now = time.time()
+    s = C.Session(id="an1", camera="Udvar", camera_id="k1", start=now, last_motion=now, end=now + 3)
+    s.frames = [(now, cam.last_frame, None, 0.2), (now + 2, cam.last_frame, None, 0.2)]
+    app.cloud_finalize(cam, s)
+    ev = app.store.get("an1")
+    files = sorted(f for f in os.listdir(ev["folder"]) if f.endswith("_sd.jpg"))
+    assert files and files[0].startswith("elemzes_01")
+    page = app.web.event_page(ev).decode()
+    assert "Elemzőképek" in page and "elemzes_01_sd.jpg" in page
+
+
+def test_static_vehicle_stops_passing_prefilter_but_person_never():
+    app, cam, sent = _app()
+
+    class D:
+        def __init__(self, label, box):
+            self.label, self.box, self.score = label, box, 0.6
+
+    class Det:
+        name = "teszt"
+        out = [D("car", (0.70, 0.60, 0.80, 0.75))]
+
+        def detect(self, img):
+            return list(self.out)
+    det = Det()
+    app.detector = det
+    t = time.time()
+    seen = [app._objects(cam, [cam.last_frame], ts=t + m * 60) for m in (0, 8, 16, 25, 40)]
+    assert seen[:3] == [{"vehicle"}] * 3 and seen[3] == set() and seen[4] == set()   # 20 perc után: álló
+    det.out = [D("car", (0.10, 0.60, 0.20, 0.75))]                                   # máshol: új jármű
+    assert app._objects(cam, [cam.last_frame], ts=t + 41 * 60) == {"vehicle"}
+    det.out = [D("person", (0.70, 0.60, 0.80, 0.75))]                                # személy: soha nem „álló”
+    assert all(app._objects(cam, [cam.last_frame], ts=t + m * 60) == {"person"} for m in (50, 60, 80, 120))

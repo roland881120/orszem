@@ -300,6 +300,7 @@ class App:
         self.describer.detector = self.detector
         self.cloud = C.CloudAnalyzer(cfg, self.describer, self.store)
         self.habits = Habits(cfg, self.store)
+        self._statics: dict[str, list] = {}
         from .orjarat import Watch
         self.watch = Watch(self)
         self.unknown = UnknownFaces(cfg, cfg["data_dir"]) if (self.faces is not None and self.cloud_mode) else None
@@ -464,7 +465,31 @@ class App:
         """Volt-e mozgás a saját területen is (nem csak a kerítés előtti sávban)."""
         return "own_motion" in s.flags
 
-    def _objects(self, cam: Camera, imgs: list, perimeter: bool = False) -> set:
+    def _static_match(self, cam_id: str, g: str, box, ts: float) -> bool:
+        """Álló tárgy-memória (csak járműre): ha ugyanott legalább 20 perce többször látszott, nem számít
+        „járműnek a telken” – így a parkoló autó vagy a talicska nem enged át minden árnyékot az előszűrésen."""
+        if g != "vehicle":
+            return False
+        sc = self.cfg["cloud"]
+        lst = self._statics.setdefault(cam_id, [])
+        lst[:] = [e for e in lst if ts - e["last"] < float(sc.get("static_forget_hours", 6)) * 3600]
+
+        def iou(a, b):
+            ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+            iy = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+            inter = ix * iy
+            u = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+            return inter / u if u > 0 else 0.0
+        best = max(lst, key=lambda e: iou(e["box"], box), default=None)
+        if best is not None and iou(best["box"], box) >= 0.6:
+            best["last"] = ts
+            best["n"] += 1
+            return best["n"] >= 3 and ts - best["first"] >= float(sc.get("static_minutes", 20)) * 60
+        lst.append({"box": tuple(box), "first": ts, "last": ts, "n": 1})
+        return False
+
+    def _objects(self, cam: Camera, imgs: list, perimeter: bool = False, collect: list | None = None,
+                 ts: float | None = None) -> set:
         """Helyi előszűrés: van-e ember/jármű/állat a saját területen (néhány képen, olcsó).
         Kerítés előtti ácsorgásnál a sávban álló személy is számít."""
         out = set()
@@ -472,19 +497,51 @@ class App:
             return {"?"}
         groups = {"person": "person", "car": "vehicle", "truck": "vehicle", "bus": "vehicle",
                   "motorcycle": "vehicle", "bicycle": "vehicle", "dog": "animal", "cat": "animal"}
-        for img in imgs:
+        for i, img in enumerate(imgs):
             for d in self.detector.detect(img):
                 g = groups.get(d.label)
                 if not g:
                     continue
+                inside = True
                 if cam.zones.zones:
                     ax, ay = anchor_point(d.label, d.box)
                     own = [z for z in cam.zones.zones_at(ax, ay, d.label)
                            if cam.zones.by_name(z) and (cam.zones.by_name(z).own or (
                                perimeter and g == "person" and cam.zones.by_name(z).role == "perimeter"))]
-                    if not own:
-                        continue
-                out.add(g)
+                    inside = bool(own)
+                static = inside and self._static_match(cam.id, g, d.box, ts or time.time())
+                if collect is not None:
+                    collect.append((i, g, float(d.score), tuple(d.box), inside and not static))
+                if inside and not static:
+                    out.add(g)
+        return out
+
+    @staticmethod
+    def _analysis_image(cam: Camera, img, dets: list, idx: int, box=None):
+        """Elemzőkép: zónák, a helyi előszűrés találatai és az MI kiemelése a képen (ékezet nélküli feliratok)."""
+        tr = str.maketrans("áéíóöőúüűÁÉÍÓÖŐÚÜŰ", "aeiooouuuAEIOOOUUU")
+        out = img.copy()
+        h, w = out.shape[:2]
+        zc = {"street": (140, 140, 140), "perimeter": (180, 90, 230), "fence": (0, 190, 240)}
+        for z in cam.zones.zones:
+            pts = (z.polygon.reshape(-1, 2) * [w, h]).astype(np.int32)
+            col = zc.get(z.role, (120, 210, 120))
+            cv2.polylines(out, [pts], True, col, 1 if z.role == "street" else 2, cv2.LINE_AA)
+            c = pts.mean(axis=0).astype(int)
+            cv2.putText(out, z.title.translate(tr).encode("ascii", "ignore").decode(), (int(c[0]) - 30, int(c[1])),
+                        cv2.FONT_HERSHEY_SIMPLEX, max(0.4, w / 2600), col, 1, cv2.LINE_AA)
+        names = {"person": "szemely", "vehicle": "jarmu", "animal": "allat"}
+        cols = {"person": (60, 80, 255), "vehicle": (255, 170, 60), "animal": (60, 220, 255)}
+        for i, g, sc, b, inside in dets:
+            if i != idx:
+                continue
+            x1, y1, x2, y2 = int(b[0] * w), int(b[1] * h), int(b[2] * w), int(b[3] * h)
+            col = cols[g] if inside else (150, 150, 150)
+            cv2.rectangle(out, (x1, y1), (x2, y2), col, 2, cv2.LINE_AA)
+            cv2.putText(out, f"{names[g]} {sc:.2f}{'' if inside else ' (allo/kivul)'}", (x1, max(14, y1 - 5)),
+                        cv2.FONT_HERSHEY_SIMPLEX, max(0.45, w / 2400), col, 1 + int(w > 1500), cv2.LINE_AA)
+        if box and box.get("img") == idx:
+            out = draw_box(out, box["box"])
         return out
 
     def cloud_interim(self, cam: Camera, s):
@@ -514,7 +571,9 @@ class App:
         night = cam.engine.is_night(s.start)
         imgs = self._cloud_images(cam, s, int(cc.get("max_images", 4)))
         stamps = [f[0] for f in C.pick_frames(s, int(cc.get("max_images", 4)))]
-        objs = self._objects(cam, imgs, perimeter="kerites_elott" in s.flags) if cc.get("prefilter", True) else {"?"}
+        dets: list = []
+        objs = (self._objects(cam, imgs, perimeter="kerites_elott" in s.flags, collect=dets, ts=s.start)
+                if cc.get("prefilter", True) else {"?"})
         groups = self._faces(cam, s, imgs, stamps, person=bool(objs & {"person", "?"}))
         names = [g["name"] for g in groups if g["name"]]
         face_lines, face_meta, face_rec = [], [], 0
@@ -622,6 +681,12 @@ class App:
             paths.append(p)
             if box and box["img"] == i - 1:
                 mark = cv2.imencode(".jpg", draw_box(img, box["box"]), q)[1].tobytes()
+        for i, img in enumerate(imgs):              # elemzőképek: zónák + előszűrés + MI-kiemelés
+            try:
+                an = self._analysis_image(cam, img, dets, i, box)
+                cv2.imwrite(os.path.join(folder, f"elemzes_{i + 1:02d}_sd.jpg"), an, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+            except Exception as exc:
+                log.debug("elemzőkép hiba: %s", exc)
         if mark is not None:                       # kiemelt kép elöl (levélben és a naplóban is)
             p = os.path.join(folder, "kep_00_kiemelt.jpg")
             with open(p, "wb") as fh:

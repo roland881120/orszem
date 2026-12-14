@@ -240,6 +240,8 @@ DEFAULTS: dict[str, Any] = {
         "clip_preroll_seconds": 4,
         "audio": True,                    # a kamera hangja a klip mellé (üvegtörés, kiabálás, füstjelző…)
         "day_context": True,              # az aznapi korábbi események az MI-nek (terepszemle felismerése)
+        "static_minutes": 20,             # ennyi ideje ugyanott álló jármű (parkoló autó, talicska) nem számít az előszűrésnél
+        "static_forget_hours": 6,
         "recurrence_alert": 3,            # ugyanaz az idegen (külső jegyek alapján) ennyiedszerre aznap → jelzés
     },
     "scene": {

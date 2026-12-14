@@ -356,8 +356,9 @@ class WebServer:
                 f"<div class='meta'>{html.escape(e['camera'] or '')} · {start:%Y.%m.%d. %H:%M:%S} – {end:%H:%M:%S} · prioritás: {p} · "
                 f"{'felhős szövegezés' if e.get('llm') else 'helyi szövegezés'}</div>{tags}"
                 f"<p style='font-size:16px;line-height:1.45'>{html.escape(e['description'])}</p>{persons}{plates}{links}{ai_html}</div>"
-                f"{clip}<div class='big'>{imgs}</div>{fb_html}{face_html}<details class='card'><summary>Elemzőképek (jelölésekkel)</summary>"
-                f"<div class='big'>{sd_html}</div></details>")
+                f"{clip}<div class='big'>{imgs}</div>{fb_html}{face_html}"
+                + (f"<details class='card'><summary>Elemzőképek (zónák, felismert tárgyak, kiemelés)</summary>"
+                   f"<div class='big'>{sd_html}</div></details>" if sd_html else ""))
         return _page(e["title"], body)
 
     def status_page(self) -> bytes:
