@@ -1,4 +1,4 @@
-# Őrszem – telepítés lépésről lépésre (SSH és parancssor nélkül)
+# Gemini Guard – telepítés lépésről lépésre (SSH és parancssor nélkül)
 
 Teljes idő: kb. 30–45 perc, ebből kb. 15 perc várakozás. Minden böngészőből történik.
 Kell hozzá: a NAS, a két Tapo kamera, egy számítógép (az 1–2. részhez), és a telefonod.
@@ -68,7 +68,7 @@ Kész. Innentől a rendszer magától fut, újraindul, takarít, és e-mailben s
 ## 6. rész – Hang és otthon/távol mód (5 perc, opcionális)
 
 **Hangfelismerés:** a Tapo alkalmazásban a kamera beállításainál legyen bekapcsolva a **mikrofon**
-(hangrögzítés). Az Őrszem nem rögzít hangot, csak felismeri a típusát. Ellenőrzés: admin →
+(hangrögzítés). A Gemini Guard nem rögzít hangot, csak felismeri a típusát. Ellenőrzés: admin →
 Áttekintés / Rendszer → az állapotban a kamerához „hang: … dBFS” sor jelenik meg.
 
 **Otthon/távol mód:**
@@ -79,6 +79,19 @@ Kész. Innentől a rendszer magától fut, újraindul, takarít, és e-mailben s
 3. Admin → **Értesítések** → *Otthon/távol mód*: Bekapcsolva = be, „+ Telefon”, név és IP-cím → Mentés.
 4. Néhány perc múlva az állapot „otthon (…)” lesz. Ha „nem megbízható a hálózaton” jelenik meg, a
    hálózat nem teszi lehetővé az érzékelést – ilyenkor a kézi gombok („Most otthon vagyok”) használhatók.
+
+## Mit kell beállítani 1.5-től?
+
+Gyakorlatilag semmit: a varázslóban add meg a Gemini API-kulcsot. Az első napon (9–15 óra között) az MI
+értelmezi a helyszínt, az első héten megtanulja a szokásokat. Kézzel csak azt jelöld ki a „Zónák” lapon
+kitakarásként, amit ne figyeljen (pl. lengő zászló, fa, szomszéd ablaka). Az MI által rajzolt területek
+szaggatott vonallal látszanak; ha valamelyik rossz, rajzold meg kézzel – az felülírja.
+
+## Felhő mód (ajánlott a TS-133-on)
+
+Ha a beállító varázslóban megadtad a Cloudflare adatait, a Gemini Guard magától felhő módban indul: a NAS
+csak mozgást figyel és továbbít. Utána admin → **Rendszer** → **MI-elemzés**: írd le röviden a
+háztartást (saját autó, háziállat, rendszeres látogatók). Ezt az MI minden döntésnél figyelembe veszi.
 
 ## NPU (opcionális, kísérleti)
 
@@ -114,7 +127,7 @@ A beállítások és az eseménynapló a `/share/Container/orszem` mappában meg
 Ha a feltöltésből kimaradt, ezt a szöveget kell a 2. rész 4. pontjában beilleszteni:
 
 ```yaml
-# Az Őrszem Docker-képének automatikus építése (ARM64, a QNAP TS-133-hoz) a GitHub ingyenes
+# A Gemini Guard Docker-képének automatikus építése (ARM64, a QNAP TS-133-hoz) a GitHub ingyenes
 # szolgáltatásával. Minden feltöltés (push) után lefut; kézzel is indítható: Actions → Run workflow.
 name: Kép építése
 

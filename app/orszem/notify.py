@@ -10,7 +10,7 @@ import ssl
 import threading
 import time
 from email.message import EmailMessage
-from email.utils import make_msgid
+from email.utils import formataddr, make_msgid
 
 log = logging.getLogger("orszem.notify")
 
@@ -25,16 +25,20 @@ class Mailer:
         self._last_by_key: dict[str, float] = {}
         self._lock = threading.Lock()
 
-    def allowed(self, key: str, priority: int) -> bool:
+    def allowed(self, key: str, priority: int, hazard: bool = False) -> bool:
+        """Árasztás elleni védelem. Csak a valódi veszélyjelzés (tűz, füstjelző, üvegtörés, megerősített
+        dulakodás…) kerüli meg a korlátokat; a magas prioritású, de nem veszélyes esemény (pl. ácsorgás)
+        is beleszámít az óránkénti keretbe és a várakozási időbe."""
         now = time.time()
         with self._lock:
             while self._sent and now - self._sent[0] > 3600:
                 self._sent.popleft()
-            if len(self._sent) >= int(self.cfg["max_per_hour"]) and priority < 3:
+            if len(self._sent) >= int(self.cfg["max_per_hour"]) and not hazard:
                 log.warning("Óránkénti e-mail-korlát elérve – csak naplózás")
                 return False
             last = self._last_by_key.get(key, 0)
-            if now - last < float(self.cfg["cooldown_seconds"]) and priority < 3:
+            cool = float(self.cfg["cooldown_seconds"]) * (2 if priority >= 3 else 1)
+            if now - last < cool and not hazard:
                 return False
             self._last_by_key[key] = now
             self._sent.append(now)
@@ -44,7 +48,8 @@ class Mailer:
               inline: list[tuple[str, bytes]]) -> EmailMessage:
         msg = EmailMessage()
         msg["Subject"] = subject
-        msg["From"] = self.cfg["from_addr"] or self.cfg["username"]
+        addr = self.cfg["from_addr"] or self.cfg["username"]
+        msg["From"] = formataddr(("Gemini Guard", addr)) if addr and "<" not in addr else addr
         msg["To"] = ", ".join(self.cfg["to_addrs"])
         msg.set_content(text)
         cids = []
@@ -116,14 +121,16 @@ class Mailer:
             extra += f"<p><b>Rendszám(ok):</b> {html.escape(', '.join(ev['plates']))}</p>"
         if web_url:
             extra += f'<p><a href="{html.escape(web_url)}/event/{ev["id"]}">Esemény megnyitása az eseménynaplóban</a></p>'
-        body = f"""<html><body style="font-family:-apple-system,Segoe UI,Arial,sans-serif;max-width:680px">
-<div style="border-left:5px solid {color};padding:4px 12px">
+        body = f"""<html><body style="font-family:-apple-system,Segoe UI,Arial,sans-serif;max-width:680px;color:#1B2545">
+<div style="background:#141C33;color:#E7EBF6;border-radius:12px 12px 0 0;padding:10px 14px;font-weight:700;font-size:14px">
+<span style="color:#9DC1FF">&#10022;</span><span style="color:#F3B562">&#10022;</span>&nbsp; Gemini Guard</div>
+<div style="border-left:5px solid {color};padding:6px 12px;margin-top:10px">
 <h2 style="margin:4px 0">{html.escape(ev['title'])}</h2>
 <p style="color:#555;margin:2px 0">Időpont: <b>{start:%Y.%m.%d. %H:%M}</b> · Kamera: {html.escape(ev['camera'])}
  · Prioritás: <span style="color:{color}">{PRIO_HU.get(ev['priority'])}</span></p></div>
 <p style="font-size:16px;line-height:1.45">{html.escape(ev['description'])}</p>{extra}
 {imgs_html}
-<p style="color:#888;font-size:12px">Őrszem · helyi MI-elemzés{' + felhős szövegezés' if ev.get('llm') else ''}</p>
+<p style="color:#888;font-size:12px">Gemini Guard · {'MI-elemzés' if ev.get('llm') else 'helyi elemzés'}</p>
 </body></html>"""
         inline = [(f"elonezet_{i + 1}.jpg", b) for i, b in enumerate(inline_jpegs[:n])]
         stamp = start.strftime("%Y%m%d_%H%M")

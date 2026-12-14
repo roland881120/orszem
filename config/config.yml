@@ -1,5 +1,5 @@
 # ============================================================================
-#  Őrszem – fő konfiguráció
+#  Gemini Guard – fő konfiguráció
 #  Koordináták: normalizált (0..1), x balról jobbra, y fentről lefelé.
 #  Minden napi beállítás az admin felületen történik: http://NAS-IP:8080/admin
 #  Ez a fájl a ritkán módosított, haladó paramétereket tartalmazza.
@@ -74,7 +74,7 @@ faces:
   min_face_px: 36
 
 plates:
-  enabled: true
+  enabled: false                      # rendszámfelismerés kikapcsolva (a csomag nem tartalmazza)
   ocr_model: cct-xs-v2-global-model   # globális modell országbecsléssel (magyar és külföldi)
   min_confidence: 0.6
   max_edit_distance: 1               # 1 karakter eltérés még ismert rendszámnak számít

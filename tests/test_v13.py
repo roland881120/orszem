@@ -403,3 +403,56 @@ def test_memguard(monkeypatch):
     assert order[:3] == ["rendszámfelismerés", "tűz/füst modell (heurisztika marad)", "HD-folyam (Udvar)"]
     assert cam.hd is None and cam.fire.model is None and "hd-stop" in logs
     assert w.check(app, now=2000, avail=500) is None
+
+
+def test_parked_car_is_not_arrival():
+    tmp = tempfile.mkdtemp()
+    cfg = _merge(DEFAULTS, {"data_dir": tmp, "clips": {"enabled": False},
+                            "cameras": [{"id": "k1", "name": "Utcafront", "sub_stream": "/x", "use_main_stream": False}]})
+    validate(cfg)
+    cfg = M.camera_config(cfg, cfg["cameras"][0])
+    det = _FD()
+    eng = Engine(cfg, det, ZoneSet([], []), _Sub(), None, lambda inc: None)
+    eng.motion.update = lambda f: (True, [])
+    frame = np.zeros((180, 320, 3), np.uint8)
+    for i in range(40):                               # a saját autó végig áll (pl. újraindítás után)
+        det.script.append([Detection("car", 0.9, (0.4, 0.4, 0.7, 0.8))])
+        eng.process(frame, 1000 + i * 0.5)
+    assert eng.incident is None and eng.settled_count == 1
+    car = next(iter(eng.tracker.tracks.values()))
+    assert car.parked
+    # beáll egy másik autó (mozgásban érkezik) → esemény
+    for i in range(10):
+        x = 0.0 + i * 0.03
+        det.script.append([Detection("car", 0.9, (0.4, 0.4, 0.7, 0.8)), Detection("car", 0.9, (x, 0.1, x + 0.2, 0.35))])
+        eng.process(frame, 1030 + i * 0.5)
+    assert eng.incident is not None
+
+
+def test_street_traffic_outside_zones_is_ignored():
+    tmp = tempfile.mkdtemp()
+    cfg = _merge(DEFAULTS, {"data_dir": tmp, "clips": {"enabled": False},
+                            "cameras": [{"id": "k1", "name": "Utcafront", "sub_stream": "/x", "use_main_stream": False,
+                                         "zones": [{"name": "Előkert", "role": "private",
+                                                    "polygon": [[0, 0.4], [1, 0.4], [1, 1], [0, 1]]}]}]})
+    validate(cfg)
+    cam = cfg["cameras"][0]
+    cfg = M.camera_config(cfg, cam)
+    zones = ZoneSet(cam["zones"], cam["masks"])
+    det = _FD()
+    eng = Engine(cfg, det, zones, _Sub(), None, lambda inc: None)
+    eng.motion.update = lambda f: (True, [])
+    frame = np.zeros((180, 320, 3), np.uint8)
+    for i in range(60):                       # utcai forgalom + szemközti parkoló autó, saját autó áll
+        x = (i * 0.03) % 1.0
+        det.script.append([Detection("car", 0.9, (x, 0.05, x + 0.15, 0.2)),
+                           Detection("car", 0.8, (0.1, 0.1, 0.25, 0.25)),
+                           Detection("person", 0.8, ((i * 0.02) % 1.0, 0.1, (i * 0.02) % 1.0 + 0.04, 0.3)),
+                           Detection("car", 0.9, (0.4, 0.45, 0.7, 0.85))])
+        eng.process(frame, 1000 + i * 0.5)
+    assert eng.incident is None, "utcai forgalom és a saját álló autó nem esemény"
+    for i in range(10):                       # valaki bejön a kertbe
+        det.script.append([Detection("car", 0.9, (0.4, 0.45, 0.7, 0.85)),
+                           Detection("person", 0.85, (0.1 + i * 0.01, 0.3 + i * 0.03, 0.14 + i * 0.01, 0.55 + i * 0.03))])
+        eng.process(frame, 1031 + i * 0.5)
+    assert eng.incident is not None

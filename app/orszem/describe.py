@@ -109,11 +109,30 @@ class Describer:
         self.cfg = cfg["llm"]
         self.faces = faces
         self.plates = plates
+        self.detector = None          # rendszámolvasó nélkül: a járművek alsó sávja kerül kitakarásra
         self.budget = Budget(os.path.join(data_dir, "llm_budget.json"),
                              float(self.cfg["daily_neuron_budget"]))
+        self.usd = Budget(os.path.join(data_dir, "gemini_koltseg.json"), float(self.cfg.get("max_usd_per_day", 0.5)))
         self.session = requests.Session()
 
     # ------------------------------------------------------------- kitakarás
+    def redact_faces(self, img: np.ndarray) -> np.ndarray:
+        """Csak arc-kitakarás (gyors; a klip képkockáihoz – az SD-képen a rendszám úgysem olvasható)."""
+        if not self.cfg["redact_faces"] or self.faces is None:
+            return img
+        out = img.copy()
+        try:
+            H, W = out.shape[:2]
+            for f in self.faces._detect(out):
+                x, y, w, h = [int(v) for v in f[:4]]
+                x1, y1, x2, y2 = max(0, x), max(0, y), min(W, x + w), min(H, y + h)
+                if x2 > x1 and y2 > y1:
+                    out[y1:y2, x1:x2] = cv2.resize(cv2.resize(out[y1:y2, x1:x2], (4, 4)), (x2 - x1, y2 - y1),
+                                                   interpolation=cv2.INTER_NEAREST)
+        except Exception as exc:
+            log.debug("arc-kitakarás hiba: %s", exc)
+        return out
+
     def redact(self, img: np.ndarray) -> np.ndarray:
         out = img.copy()
         boxes = []
@@ -133,6 +152,17 @@ class Describer:
                     boxes.append((b.x1, b.y1, b.x2, b.y2))
             except Exception as exc:
                 log.debug("rendszám-kitakarás hiba: %s", exc)
+        elif self.cfg["redact_plates"] and self.detector is not None:
+            # nincs rendszámolvasó: minden jármű alsó részét (ahol a rendszám van) kitakarjuk
+            try:
+                H0, W0 = out.shape[:2]
+                for d in self.detector.detect(out):
+                    if d.label in ("car", "truck", "bus", "motorcycle"):
+                        x1, y1, x2, y2 = d.box
+                        h = y2 - y1
+                        boxes.append((int(x1 * W0), int((y1 + 0.45 * h) * H0), int(x2 * W0), int(y2 * H0)))
+            except Exception as exc:
+                log.debug("jármű-kitakarás hiba: %s", exc)
         H, W = out.shape[:2]
         for x1, y1, x2, y2 in boxes:
             x1, y1, x2, y2 = max(0, x1), max(0, y1), min(W, x2), min(H, y2)
@@ -176,25 +206,62 @@ class Describer:
                 log.warning("Cloudflare modell (%s) hiba: %s", model, exc)
         raise RuntimeError(str(last_exc))
 
-    def _gemini(self, facts: str, images: list[str], system: str = SYSTEM_PROMPT) -> tuple[str, float]:
+    def price(self, model: str) -> tuple[float, float]:
+        """USD / 1M token (bemenet, kimenet) modellenként; ismeretlen modellnél az általános érték."""
+        p = (self.cfg.get("gemini_prices") or {}).get(model)
+        if p:
+            return float(p[0]), float(p[1])
+        return float(self.cfg.get("gemini_price_in_per_m", 0.25)), float(self.cfg.get("gemini_price_out_per_m", 1.5))
+
+    def _gemini(self, facts: str, images: list[str], system: str = SYSTEM_PROMPT, media: list | None = None,
+                model: str | None = None, labels: list[str] | None = None) -> tuple[str, float]:
+        """images: JPEG base64-ek; media: további részek [{"mime", "data" (base64), "fps"?, "label"?}]
+        (videó, hang); labels: az állóképek elé írt rövid felirat (pl. „1. állókép, 10:31:05”)."""
         key = self.cfg["gemini_api_key"]
         if not key:
             raise RuntimeError("Gemini API-kulcs hiányzik")
-        url = (f"https://generativelanguage.googleapis.com/v1beta/models/"
-               f"{self.cfg['gemini_model']}:generateContent")
-        parts = [{"text": "Tényanyag:\n" + facts}] + [
-            {"inline_data": {"mime_type": "image/jpeg", "data": b}} for b in images]
-        body = {"system_instruction": {"parts": [{"text": system}]},
-                "contents": [{"role": "user", "parts": parts}],
-                "generationConfig": {"temperature": 0.2, "maxOutputTokens": 600,
-                                     "responseMimeType": "application/json"}}
-        r = self.session.post(url, json=body, timeout=self.cfg["timeout_seconds"],
-                              headers={"x-goog-api-key": key})
+        model = model or self.cfg["gemini_model"]
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        parts = [{"text": "Tényanyag:\n" + facts}]
+        for i, b in enumerate(images):
+            if labels and i < len(labels):
+                parts.append({"text": labels[i]})
+            parts.append({"inline_data": {"mime_type": "image/jpeg", "data": b}})
+        for m in media or []:
+            if m.get("label"):
+                parts.append({"text": m["label"]})
+            part = {"inline_data": {"mime_type": m["mime"], "data": m["data"]}}
+            if m.get("fps"):
+                part["video_metadata"] = {"fps": float(m["fps"])}
+            parts.append(part)
+        gen = {"temperature": 0.2, "maxOutputTokens": 1000, "responseMimeType": "application/json"}
+        extra = {}
+        if self.cfg.get("gemini_media_resolution"):
+            extra["mediaResolution"] = self.cfg["gemini_media_resolution"]
+        if self.cfg.get("gemini_thinking_level"):
+            extra["thinkingConfig"] = {"thinkingLevel": self.cfg["gemini_thinking_level"]}
+        self.usd.limit = float(self.cfg.get("max_usd_per_day", 0.5))
+        r = None
+        tries = [dict(gen, **extra), gen] if extra else [gen]
+        for g in tries:                               # ha a modell nem ismeri a kiegészítőket, nélkülük újra
+            body = {"system_instruction": {"parts": [{"text": system}]},
+                    "contents": [{"role": "user", "parts": parts}], "generationConfig": g}
+            r = self.session.post(url, json=body, timeout=self.cfg["timeout_seconds"] + (15 if media else 0),
+                                  headers={"x-goog-api-key": key})
+            if r.status_code != 400 or g is tries[-1]:
+                break
+            log.info("Gemini: a kiegészítő beállítások nélkül próbálom újra (%s)", r.text[:120])
         if r.status_code >= 400:
             raise RuntimeError(f"HTTP {r.status_code}: {r.text[:200]}")
         data = r.json()
-        text = "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"])
-        return text, 0.0
+        text = "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"] if not p.get("thought"))
+        u = data.get("usageMetadata") or {}
+        tin = float(u.get("promptTokenCount") or 600 * len(images) + 800)
+        tout = float(u.get("candidatesTokenCount") or 300) + float(u.get("thoughtsTokenCount") or 0)
+        pin, pout = self.price(model)
+        usd = tin / 1e6 * pin + tout / 1e6 * pout
+        self.usd.add(usd)
+        return text, usd
 
     # ------------------------------------------------------------- belépési pont
     def describe(self, inc, zones, images: list[np.ndarray]) -> dict:
@@ -240,7 +307,10 @@ class Describer:
         p = self.cfg["provider"]
         if p == "cloudflare":
             return bool(self.cfg["cloudflare_account_id"] and self.cfg["cloudflare_api_token"]) and self.budget.remaining() >= 120
-        return p == "gemini" and bool(self.cfg["gemini_api_key"])
+        if p == "gemini":
+            self.usd.limit = float(self.cfg.get("max_usd_per_day", 0.5))
+            return bool(self.cfg["gemini_api_key"]) and self.usd.remaining() > 0.002
+        return False
 
     def verify_hazard(self, kind: str, images: list[np.ndarray], context: str = "") -> dict | None:
         """Veszélyjelzés képi ellenőrzése. None = nem ellenőrizhető (nincs modell/keret/hiba)."""

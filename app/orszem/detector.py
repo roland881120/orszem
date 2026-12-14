@@ -59,6 +59,43 @@ def load_labels(path: str | None) -> dict[int, str]:
     return out
 
 
+VEHICLES_DET = {"car", "truck", "bus", "motorcycle"}
+
+
+def plausible(d: Detection, frame_aspect: float) -> bool:
+    """Képtelen alakú keretek kiszűrése (pl. az egész utcát átfogó „autó”)."""
+    bw, bh = d.box[2] - d.box[0], d.box[3] - d.box[1]
+    if bw <= 0 or bh <= 0:
+        return False
+    ar = bw * frame_aspect / bh                     # valós (pixel) képarány
+    if d.label in ("car", "truck", "bus"):
+        return 0.4 <= ar <= 4.5
+    if d.label == "person":
+        return 0.12 <= ar <= 4.0                    # fekvő ember (elesés) is belefér
+    return 0.15 <= ar <= 6.0
+
+
+def dedupe(dets: list) -> list:
+    """Egymást tartalmazó azonos csoportú keretek: a „csoportkeret” (több autót átfogó doboz)
+    és a dupla keret (ugyanaz az autó kétszer) eldobása – a jobb pontszámú, kisebb marad."""
+    def group(l):
+        return "vehicle" if l in VEHICLES_DET else l
+
+    def inside(a, b):                               # a hány százaléka esik b-be
+        ix = max(0.0, min(a.box[2], b.box[2]) - max(a.box[0], b.box[0]))
+        iy = max(0.0, min(a.box[3], b.box[3]) - max(a.box[1], b.box[1]))
+        return ix * iy / max(1e-9, a.area)
+    drop = set()
+    for i, a in enumerate(dets):
+        contained = [b for j, b in enumerate(dets) if j != i and group(b.label) == group(a.label)
+                     and b.area < a.area and inside(b, a) > 0.8]
+        if len(contained) >= 2:                     # több objektumot átfogó keret
+            drop.add(i)
+        elif len(contained) == 1 and contained[0].score >= a.score - 0.05:
+            drop.add(i)                             # ugyanaz kétszer: a nagyobb, gyengébb keret megy
+    return [d for i, d in enumerate(dets) if i not in drop]
+
+
 class BaseDetector:
     name = "base"
 
@@ -79,14 +116,17 @@ class BaseDetector:
             t = time.perf_counter()
             dets = self._raw(frame)
             self.last_ms = (time.perf_counter() - t) * 1000
+        h, w = frame.shape[:2]
         out = []
         for d in dets:
             if d.label not in self.objects or d.score < self.min_score:
                 continue
             if d.area < float(self.min_area.get(d.label, 0.0005)) or d.area > self.max_area:
                 continue
+            if not plausible(d, w / max(1, h)):
+                continue
             out.append(d)
-        return out
+        return dedupe(out)
 
 
 class TFLiteSSD(BaseDetector):

@@ -50,6 +50,7 @@ class SetupLogic:
                      "security": e["security"]},
             "cloudflare": {"account_id": cfg["llm"].get("cloudflare_account_id", ""),
                            "has_token": bool(cfg["llm"].get("cloudflare_api_token")),
+                           "has_gemini": bool(cfg["llm"].get("gemini_api_key")),
                            "provider": cfg["llm"]["provider"]},
             "has_secrets_file": bool(sec),
         }
@@ -121,7 +122,7 @@ class SetupLogic:
         if not (e["username"] and e["password"] and e["to_addrs"]):
             return {"ok": False, "error": "Add meg a feladó címet, az alkalmazásjelszót és a címzettet."}
         m = Mailer(cfg)
-        ok = m.send(m.simple_message("Teszt", "Próba-e-mail az Őrszem beállító varázslójából. "
+        ok = m.send(m.simple_message("Teszt", "Próba-e-mail a Gemini Guard beállító varázslójából. "
                                               "Ha megkaptad, az e-mail beállítás helyes."), retries=1)
         return {"ok": ok, "message": "Teszt-e-mail elküldve – nézd meg a postafiókot (a spam mappát is)." if ok else "",
                 "error": "" if ok else "A küldés nem sikerült. Gmailnél alkalmazásjelszó kell (kétlépcsős azonosítás után), nem a normál jelszó."}
@@ -202,6 +203,13 @@ class SetupLogic:
         cf = d.get("cloudflare") or {}
         if cf.get("skip"):
             ov.setdefault("llm", {})["provider"] = "none"
+        elif cf.get("provider") == "gemini":
+            old = (sec.get("gemini") or {}).get("api_key") or self.cfg["llm"].get("gemini_api_key") or ""
+            key = str(cf.get("gemini_key") or old).strip()
+            if not key:
+                return {"ok": False, "error": "Add meg a Gemini API-kulcsot, vagy jelöld: kihagyom."}
+            sec["gemini"] = {"api_key": key}
+            ov.setdefault("llm", {})["provider"] = "gemini"
         elif cf.get("account_id"):
             old = sec.get("cloudflare") or {}
             tok = str(cf.get("api_token") or old.get("api_token") or self.cfg["llm"].get("cloudflare_api_token") or "")
@@ -298,20 +306,23 @@ def run_setup_server(cfg: dict, config_path: str) -> int:
 
 SETUP_PAGE = r"""<!doctype html><html lang="hu"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:,">
-<title>Őrszem · beállítás</title>
-<style>
-*{box-sizing:border-box}body{margin:0;font-family:-apple-system,Segoe UI,Arial,sans-serif;background:#f4f4f6;color:#1d2733}
-header{background:#1d2733;color:#fff;padding:12px 14px}header b{font-size:18px}main{max-width:720px;margin:auto;padding:10px}
-.card{background:#fff;border-radius:10px;padding:14px;margin:12px 0}h2{font-size:17px;margin:2px 0 8px}
-.n{display:inline-block;width:24px;height:24px;border-radius:12px;background:#2a6fdb;color:#fff;text-align:center;line-height:24px;font-size:14px;margin-right:6px}
-label{display:block;font-size:13px;color:#566;margin:9px 0 3px}input,select,button{font-size:16px;padding:9px;border:1px solid #c5c9d2;border-radius:8px;width:100%;font-family:inherit}
-input[type=checkbox]{width:20px;height:20px;vertical-align:middle;margin-right:6px}
-button{width:auto;background:#fff;cursor:pointer}button.p{background:#2a6fdb;color:#fff;border-color:#2a6fdb;font-weight:600;width:100%;padding:13px}
-.row{display:flex;gap:10px;flex-wrap:wrap}.row>div{flex:1;min-width:150px}.hint{font-size:13px;color:#667;line-height:1.4}
-.cam{border:1px solid #dde;border-radius:9px;padding:10px;margin:10px 0}.ok{color:#2e9a5a;font-weight:600}.bad{color:#c22;font-weight:600}
-.cam img{width:100%;border-radius:6px;margin-top:8px}details summary{cursor:pointer;color:#2a6fdb;margin-top:8px}
-#msg{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);background:#1d2733;color:#fff;padding:11px 16px;border-radius:10px;display:none;max-width:92%;z-index:9}
-</style></head><body><header><b>Őrszem · beállítás</b></header><main>
+<title>Gemini Guard · beállítás</title><!--HEAD-->
+<style>/*BRAND*/
+header{background:var(--deep);border-bottom:1px solid var(--line);padding:14px 18px}
+main{max-width:740px;margin:auto;padding:18px 14px 60px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:18px 20px;margin:14px 0}
+h2{font-size:18px;margin:2px 0 10px;display:flex;align-items:center}
+.n{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:50%;
+border:1.5px solid var(--castor);color:var(--castor);font-size:13px;font-weight:600;margin-right:10px;flex:none}
+input,select,button{font-size:16px;width:100%}input[type=checkbox]{width:19px;margin-right:8px}
+button{width:auto}button.p{width:100%;padding:13px;font-size:16px}
+.row{display:flex;gap:12px;flex-wrap:wrap}.row>div{flex:1;min-width:160px}
+.cam{border:1px solid var(--line);border-radius:12px;padding:12px;margin:12px 0;background:var(--deep)}
+.ok{color:var(--ok);font-weight:600}.bad{color:var(--danger);font-weight:600}
+.cam img{width:100%;border-radius:10px;margin-top:8px}details summary{cursor:pointer;color:var(--castor);margin-top:8px}
+#msg{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:var(--panel2);border:1px solid var(--line);color:var(--ink);
+padding:11px 18px;border-radius:12px;display:none;max-width:92%;z-index:9;box-shadow:0 10px 30px #00000066}
+</style></head><body><header><!--LOCKUP--></header><main>
 <div class="card" id="intro"></div>
 <div class="card"><h2><span class="n">1</span>Admin belépés</h2>
 <p class="hint">Ezzel lépsz majd be az admin felületre. A jelszó legalább 8 karakter.</p>
@@ -328,21 +339,25 @@ button{width:auto;background:#fff;cursor:pointer}button.p{background:#2a6fdb;col
 <details><summary>Nem Gmail? (más SMTP-szolgáltató)</summary><div class="row"><div><label>SMTP-kiszolgáló</label><input id="sh" placeholder="smtp.gmail.com"></div>
 <div><label>Port</label><input id="sport" type="number" placeholder="587"></div><div><label>Titkosítás</label><select id="ssec"><option value="starttls">STARTTLS</option><option value="ssl">SSL</option></select></div></div></details>
 <p><button onclick="testMail()">Teszt-e-mail küldése</button> <span id="mailRes"></span></p></div>
-<div class="card"><h2><span class="n">4</span>Magyar szöveges leírás (felhő, ingyenes)</h2>
-<p class="hint">A képelemzés mindig helyben fut. A természetes magyar szöveget a Cloudflare Workers AI fogalmazza meg (napi ingyenes keret, nem tanít az adatokon, bankkártya nem kell): dash.cloudflare.com → regisztráció → a fiókazonosító (Account ID) a jobb oldalon; API-token: My Profile → API Tokens → Create Token → „Workers AI” sablon. Kihagyható – ekkor a rendszer helyi, sablonos magyar szöveget ír.</p>
-<label><input type="checkbox" id="cfskip" onchange="cfToggle()">Kihagyom, csak helyi szöveg legyen</label>
-<div class="row" id="cfrow"><div><label>Account ID</label><input id="cfa" autocomplete="off"></div><div><label>API-token</label><input id="cft" type="password" autocomplete="off"></div></div></div>
+<div class="card"><h2><span class="n">4</span>Felhős MI (képelemzés és magyar szöveg)</h2>
+<p class="hint">Ha megadod, a rendszer felhő módban fut: a NAS csak mozgást figyel és továbbít, az eseményeket az MI értelmezi. Kihagyható – ekkor a NAS elemez helyben, sablonos szöveggel.</p>
+<label><input type="checkbox" id="cfskip" onchange="cfToggle()">Kihagyom</label>
+<div id="cfrow"><label>Szolgáltató</label><select id="prov" onchange="cfToggle()"><option value="gemini">Google Gemini (fizetős, jobb képértés – havi néhány dollár)</option><option value="cloudflare">Cloudflare Workers AI (ingyenes napi keret)</option></select>
+<div id="gemrow"><p class="hint">aistudio.google.com → <b>Get API key</b> → <b>Create API key</b>; a projektnél kapcsold be a számlázást (<b>Set up billing</b>) – a fizetős szinten a Google nem használja az adataidat a termékei fejlesztésére. Napi költségplafon: 0,50 $ (az adminban állítható).</p>
+<label>Gemini API-kulcs</label><input id="gk" type="password" autocomplete="off"></div>
+<div class="row" id="cfkeys"><div><label>Cloudflare Account ID</label><input id="cfa" autocomplete="off"></div><div><label>Cloudflare API-token</label><input id="cft" type="password" autocomplete="off"></div></div>
+<p class="hint" id="cfhint">Cloudflare: dash.cloudflare.com → regisztráció → Account ID a fiók menüjében; API-token: My Profile → API Tokens → Create Token → „Workers AI” sablon.</p></div></div>
 <div class="card"><button class="p" onclick="save()">Mentés és indítás</button>
 <p class="hint" id="saveHint">Mentés után a rendszer újraindul (kb. 1–2 perc), utána az admin felületen rajzolhatod meg a zónákat.</p></div>
 </main><div id="msg"></div>
 <script>
 const BASE=location.pathname.startsWith("/admin")?"/admin/setup/api":"/setup/api";let S=null,n=0;
 const $=id=>document.getElementById(id),esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-function msg(t,bad){const m=$("msg");m.textContent=t;m.style.background=bad?"#b22":"#1d2733";m.style.display="block";clearTimeout(m._h);m._h=setTimeout(()=>m.style.display="none",5000)}
+function msg(t,bad){const m=$("msg");m.textContent=t;m.style.borderColor=bad?"#F2706F":"#2B3860";m.style.display="block";clearTimeout(m._h);m._h=setTimeout(()=>m.style.display="none",5000)}
 async function api(name,body){const r=await fetch(BASE+"/"+name,body===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});let j={};try{j=await r.json()}catch(e){}return j}
 function camHtml(c,i){return `<div class="cam" data-id="${esc(c.id||"")}"><div class="row"><div><label>Név</label><input class="cn" value="${esc(c.name||("Kamera "+(i+1)))}"></div><div><label>IP-cím</label><input class="ci" inputmode="decimal" value="${esc(c.ip||"")}" placeholder="pl. 192.168.1.50"></div></div>
 <div class="row"><div><label>Kamerafiók felhasználónév</label><input class="cu" value="${esc(c.username||"")}" autocomplete="off"></div><div><label>Kamerafiók jelszó</label><input class="cp" type="password" autocomplete="off" placeholder="${c.has_password?"(változatlan)":""}"></div></div>
-<label><input type="checkbox" class="ch" ${c.use_main_stream===false?"":"checked"}>2K folyam használata (arc, rendszám, videóklip)</label>
+<label><input type="checkbox" class="ch" ${c.use_main_stream===false?"":"checked"}>2K folyam használata (élesebb kép, arcfelismerés)</label>
 <p><button onclick="testCam(this)">Kapcsolat tesztelése</button> <button onclick="this.closest('.cam').remove()">Eltávolítás</button> <span class="cr"></span></p><div class="ct"></div></div>`}
 function addCam(c){$("cams").insertAdjacentHTML("beforeend",camHtml(c||{},$("cams").children.length))}
 function camData(el){return {id:el.dataset.id,name:el.querySelector(".cn").value,ip:el.querySelector(".ci").value.trim(),username:el.querySelector(".cu").value.trim(),password:el.querySelector(".cp").value,use_main_stream:el.querySelector(".ch").checked}}
@@ -350,16 +365,21 @@ async function testCam(b){const el=b.closest(".cam"),r=el.querySelector(".cr");r
  if(j.ok){r.className="cr ok";r.textContent=`OK – elemző kép ${j.sub}, 2K: ${j.main}`;el.querySelector(".ct").innerHTML=`<img src="${j.image}">`}else{r.className="cr bad";r.textContent=j.error||"Hiba"}}
 async function testMail(){$("mailRes").textContent="küldés…";const j=await api("test-email",{smtp_user:$("su").value,smtp_pass:$("sp").value,to:$("st").value,smtp_host:$("sh").value,smtp_port:$("sport").value,security:$("ssec").value});
  $("mailRes").className=j.ok?"ok":"bad";$("mailRes").textContent=j.ok?j.message:(j.error||"Hiba")}
-function cfToggle(){$("cfrow").style.display=$("cfskip").checked?"none":"flex"}
+function cfToggle(){const sk=$("cfskip").checked,g=$("prov").value==="gemini";$("cfrow").style.display=sk?"none":"block";$("gemrow").style.display=g?"block":"none";$("cfkeys").style.display=g?"none":"flex";$("cfhint").style.display=g?"none":"block"}
 async function save(){const body={web:{username:$("wu").value,password:$("wp").value,public_url:location.origin},cameras:[...document.querySelectorAll(".cam")].map(camData),
  smtp:{username:$("su").value,password:$("sp").value,to:$("st").value,host:$("sh").value,port:$("sport").value,security:$("ssec").value},
- cloudflare:{skip:$("cfskip").checked,account_id:$("cfa").value,api_token:$("cft").value}};
+ cloudflare:{skip:$("cfskip").checked,provider:$("prov").value,gemini_key:$("gk").value,account_id:$("cfa").value,api_token:$("cft").value}};
  if(!body.cameras.length){msg("Adj meg legalább egy kamerát",1);return}const j=await api("save",body);if(!j.ok){msg(j.error||"Hiba",1);return}
  msg(j.message);$("saveHint").textContent="Újraindulás… ez az oldal magától továbblép.";setTimeout(wait,8000)}
 async function wait(){try{const r=await fetch("/health",{cache:"no-store"});const j=await r.json();if(!j.setup){location.href="/admin#zonak";return}}catch(e){}setTimeout(wait,4000)}
 async function init(){S=await api("state");$("intro").innerHTML=S.setup_mode?`<h2>Üdv! Néhány adat kell az induláshoz.</h2><p class="hint">Hiányzik: ${esc(S.missing.join(", "))}. A kitöltés kb. 5 perc. A jelszavak csak a NAS-on, a config mappa titkok.yml fájljában tárolódnak.</p>`:`<h2>Fiókok és kamerák</h2><p class="hint">Az üresen hagyott jelszómezők változatlanok maradnak. Mentés után a szolgáltatás újraindul.</p>`;
  if(S.web.username)$("wu").value=S.web.username;if(S.web.has_password)$("wp").placeholder="(változatlan)";
  (S.cameras.length?S.cameras:[{},{}]).forEach(c=>addCam(c));$("su").value=S.smtp.username||"";if(S.smtp.has_password)$("sp").placeholder="(változatlan)";$("st").value=S.smtp.to||"";
- $("cfa").value=S.cloudflare.account_id||"";if(S.cloudflare.has_token)$("cft").placeholder="(változatlan)";$("cfskip").checked=S.cloudflare.provider==="none"&&!S.setup_mode;cfToggle()}
+ $("cfa").value=S.cloudflare.account_id||"";if(S.cloudflare.has_token)$("cft").placeholder="(változatlan)";if(S.cloudflare.has_gemini)$("gk").placeholder="(változatlan)";$("prov").value=S.cloudflare.provider==="cloudflare"?"cloudflare":"gemini";$("cfskip").checked=S.cloudflare.provider==="none"&&!S.setup_mode;cfToggle()}
 init();
 </script></body></html>"""
+
+from . import brand as _brand  # noqa: E402
+SETUP_PAGE = (SETUP_PAGE.replace("/*BRAND*/", _brand.BASE_CSS).replace("<!--HEAD-->", _brand.HEAD)
+              .replace("<!--LOCKUP-->", _brand.lockup("Beállítás")))
+

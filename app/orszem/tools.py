@@ -18,7 +18,7 @@ def run_tool(cfg: dict, args: list[str]) -> int:
     if cmd == "teszt-email":
         from .notify import Mailer
         m = Mailer(cfg)
-        ok = m.send(m.simple_message("Teszt", "Ez egy próba-e-mail az Őrszem rendszerből. Ha megkaptad, "
+        ok = m.send(m.simple_message("Teszt", "Ez egy próba-e-mail a Gemini Guard rendszerből. Ha megkaptad, "
                                              "az SMTP-beállítás helyes."))
         print("Siker" if ok else "Sikertelen – nézd meg a fenti hibaüzenetet")
         return 0 if ok else 1

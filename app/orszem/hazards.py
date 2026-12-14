@@ -81,6 +81,12 @@ class FireWatcher:
         diff = cv2.absdiff(gray, self.bg)
         sat = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)[:, :, 1]
         cand = ((diff > 14) & (diff < 90) & (sat < 45)).astype(np.uint8) * 255
+        # köd, pára, hajnali derengés, fényviszony-váltás: a kép nagy része egyszerre változik → nem füst
+        if float(np.mean(cand > 0)) > float(self.cfg.get("smoke_global_max", 0.20)):
+            cv2.accumulateWeighted(gray, self.bg, 0.05)
+            self.last_global = True
+            return []
+        self.last_global = False
         cand = cv2.morphologyEx(cand, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
         edges = cv2.Canny(small, 60, 150)
         n, lab, stats, _ = cv2.connectedComponentsWithStats(cand)
@@ -100,17 +106,21 @@ class FireWatcher:
         return out
 
     # ---------------------------------------------------------------- belépési pontok
-    def observe(self, frame: np.ndarray, ts: float, busy_boxes: list) -> dict | None:
+    def observe(self, frame: np.ndarray, ts: float, busy_boxes: list, static_boxes: list = ()) -> dict | None:
         small = cv2.resize(frame, (SW, SH), interpolation=cv2.INTER_AREA)
         result = None
         if ts - self.last_check >= float(self.cfg["interval_seconds"]):
             self.last_check = ts
-            result = self._check(frame, small, ts, busy_boxes)
+            result = self._check(frame, small, ts, busy_boxes, static_boxes)
         self.prev = small
         return result
 
-    def _check(self, frame, small, ts, busy_boxes) -> dict | None:
-        gray_ir = float(np.mean(cv2.cvtColor(small, cv2.COLOR_BGR2HSV)[:, :, 1])) < 10
+    def _check(self, frame, small, ts, busy_boxes, static_boxes=()) -> dict | None:
+        mean_sat = float(np.mean(cv2.cvtColor(small, cv2.COLOR_BGR2HSV)[:, :, 1]))
+        gray_ir = mean_sat < 10
+        # színszegény kép (éjszakai utcai fény, szürkület): a szürke füst nem választható el a ködtől,
+        # párától, tükröződéstől → füst-heurisztika nem fut (a lángfelismerés igen)
+        low_color = mean_sat < float(self.cfg.get("smoke_min_saturation", 25))
         regions = []
         if self.model is not None:
             try:
@@ -119,7 +129,7 @@ class FireWatcher:
                 log.warning("Tűzmodell hiba: %s", exc)
         else:
             regions = self._flame_regions(small, gray_ir)
-            if self.cfg.get("smoke_heuristic", True) and not gray_ir:
+            if self.cfg.get("smoke_heuristic", True) and not low_color:
                 regions += self._smoke_regions(small)
         kept = []
         for r in regions:
@@ -128,6 +138,10 @@ class FireWatcher:
                 continue
             # mozgó személy/jármű (pl. fényszóró, piros kabát) nem tűz
             if any(b[0] <= cx <= b[2] and b[1] <= cy <= b[3] for b in busy_boxes):
+                continue
+            # álló jármű: szélvédő-pára, dér, tükröződés – füstnek nem számít (lángnak igen)
+            if r["kind"] == "smoke" and any(_iou(r["box"], b) > 0.15 or (b[0] <= cx <= b[2] and b[1] <= cy <= b[3])
+                                            for b in static_boxes):
                 continue
             kept.append(r)
         self.last_info = {"ts": ts, "regions": len(kept), "ir": gray_ir}
@@ -167,7 +181,8 @@ class FireWatcher:
         best = max((r for _, rs, _ in recent for r in rs if r["kind"] == kind), key=lambda r: r["score"])
         self.hits.clear()
         log.warning("TŰZ/FÜST JEL: %s (%d ellenőrzésen át)", kind, need)
-        return {"kind": kind, "ts": ts, "frames": frames, "box": best["box"], "ir": self.last_info["ir"]}
+        return {"kind": kind, "ts": ts, "frames": frames, "box": best["box"], "ir": self.last_info["ir"],
+                "method": "model" if self.model is not None else "heuristic"}
 
 
 def fire_model_path(cfg: dict) -> str:
@@ -235,7 +250,9 @@ class BehaviorWatcher:
                 if lying and upright and t.displacement(ts - need) < 0.05:
                     self.flagged.add(key)
                     out.append(("fall", t.id, [t.id]))
-        if self.cfg.get("fight", True) and len(persons) >= 2:
+        # dulakodás: 2–4 ember; ennél több látható személy (utcai forgalom, csoport) mellett a
+        # heurisztika megbízhatatlan (elhaladók „közel kerülnek” és irányt váltanak)
+        if self.cfg.get("fight", True) and 2 <= len(persons) <= int(self.cfg.get("fight_max_persons", 4)):
             win = 2.5
             for i, a in enumerate(persons):
                 for b in persons[i + 1:]:

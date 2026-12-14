@@ -16,12 +16,17 @@ import cv2
 import numpy as np
 
 from . import __version__, hu_text
+from . import cloud as C
 from .audio import AUDIO_HU, AUDIO_SENTENCE, HAZARD_AUDIO, AudioWatcher, build_classifier
 from .config import camera_config, load_config
 from .describe import Describer
 from .detector import build_detector, npu_info
 from .digest import build_digest
 from .engine import WEAPONS, Engine
+from .arcok import UnknownFaces, scan_faces
+from .clip import AudioRing, draw_box, encode_clip
+from .habits import Habits
+from .helyszin import SceneAnalyzer, SceneStore, merge_zones
 from .hazards import HAZARD_HU, FireWatcher, build_fire_model
 from .learning import Learner
 from .linker import Linker, link_sentence, signature
@@ -73,7 +78,7 @@ def _decode(b: bytes | None) -> np.ndarray | None:
     return cv2.imdecode(np.frombuffer(b, np.uint8), cv2.IMREAD_COLOR)
 
 
-def _resize_jpeg(b: bytes, max_side: int = 960) -> bytes:
+def _resize_jpeg(b: bytes, max_side: int = 1600) -> bytes:
     img = _decode(b)
     if img is None:
         return b
@@ -84,6 +89,19 @@ def _resize_jpeg(b: bytes, max_side: int = 960) -> bytes:
     return cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 80])[1].tobytes()
 
 
+def resolve_mode(cfg: dict) -> bool:
+    """True = felhő mód. „auto”: felhő, ha van beállított felhős MI (Cloudflare vagy Gemini kulcs)."""
+    mode = cfg.get("analysis", {}).get("mode", "auto")
+    if mode in ("cloud", "local"):
+        return mode == "cloud"
+    llm = cfg["llm"]
+    if llm["provider"] == "cloudflare":
+        return bool(llm.get("cloudflare_account_id") and llm.get("cloudflare_api_token"))
+    if llm["provider"] == "gemini":
+        return bool(llm.get("gemini_api_key"))
+    return False
+
+
 class Camera:
     """Egy kamera teljes futási környezete: folyamok, zónák, eseménymotor, saját szál."""
 
@@ -91,21 +109,35 @@ class Camera:
         self.app = app
         self.cfg = camera_config(app.cfg, cam)
         self.id, self.name = cam["id"], cam["name"]
-        self.zones = ZoneSet(cam["zones"], cam["masks"])
+        self.scene_info = app.scenes.load(self.id) if app.cloud_mode else None
+        zl, ml, self.auto_zones = merge_zones(cam["zones"], cam["masks"], self.scene_info,
+                                              app.cfg["scene"].get("mask_street", False))
+        self.zones = ZoneSet(zl, ml)
         self.sub = SubStream(cam["sub_stream"], cam["rtsp_transport"], name=f"{self.id}/SD")
         self.hd = MainStreamTap(cam["main_stream"], cam["rtsp_transport"],
                                 pre_seconds=float(self.cfg["clips"]["pre_seconds"]),
                                 name=f"{self.id}/HD") if cam.get("use_main_stream") and cam.get("main_stream") \
             and cam["id"] in app.hd_allowed else None
-        self.engine = Engine(self.cfg, app.detector, self.zones, self.sub, self.hd,
-                             lambda inc: app.on_incident(self, inc), app.faces, app.plates,
-                             lambda inc, key: app.on_alert(self, inc, key), enrich_pool=app.enrich_pool,
-                             learner=app.learner)
+        if app.cloud_mode:
+            self.engine = C.CloudEngine(self.cfg, self.zones, self.sub, self.hd,
+                                        lambda s: app.pool.submit(app._safe, app.cloud_finalize, self, s),
+                                        lambda s: app.alert_pool.submit(app._safe, app.cloud_interim, self, s),
+                                        self.id, self.name)
+        else:
+            self.engine = Engine(self.cfg, app.detector, self.zones, self.sub, self.hd,
+                                 lambda inc: app.on_incident(self, inc), app.faces, app.plates,
+                                 lambda inc, key: app.on_alert(self, inc, key), enrich_pool=app.enrich_pool,
+                                 learner=app.learner)
         self.scene = SceneGuard()
         fcfg = self.cfg["hazards"]["fire"]
-        self.fire = FireWatcher(fcfg, self.zones, app.fire_model) if fcfg["enabled"] else None
+        self.fire = FireWatcher(fcfg, self.zones, app.fire_model) if fcfg["enabled"] and not app.cloud_mode else None
         self.audio = None
-        if app.audio_clf is not None:
+        self.audio_ring = None
+        cc = app.cfg["cloud"]
+        if app.cloud_mode and cc.get("audio", True) and app.cfg["llm"]["provider"] == "gemini":
+            self.audio_ring = AudioRing(seconds=float(cc.get("clip_max_seconds", 30)) + 60)
+            self.sub.audio_sink = self.audio_ring.feed
+        if app.audio_clf is not None and not app.cloud_mode:
             self.audio = AudioWatcher(app.cfg["audio"], app.audio_clf, lambda hit: app.on_audio(self, hit), name=self.name)
             self.sub.audio_sink = self.audio.feed
         self.last_fire_ts = 0.0
@@ -144,9 +176,10 @@ class Camera:
                 log.exception("[%s] Elemzési hiba", self.name)
             if self.fire:
                 try:
-                    busy = [t.box for t in self.engine.tracker.tracks.values()
-                            if t.confirmed and not t.stationary and t.group in ("person", "vehicle")]
-                    hit = self.fire.observe(frame, ts, busy)
+                    tracks = [t for t in self.engine.tracker.tracks.values() if t.confirmed]
+                    busy = [t.box for t in tracks if not t.stationary and t.group in ("person", "vehicle")]
+                    static = [t.box for t in tracks if t.group == "vehicle" and (t.stationary or t.parked)]
+                    hit = self.fire.observe(frame, ts, busy, static)
                     if hit:
                         self.app.on_fire(self, hit)
                 except Exception:
@@ -214,10 +247,20 @@ class App:
             dcfg["objects"] = list(dict.fromkeys(list(dcfg["objects"]) + list(WEAPONS)))
             dcfg["min_area"] = dict(dcfg.get("min_area") or {}, knife=0.0002, **{"baseball bat": 0.0004})
         self.start_guard = StartGuard(cfg["data_dir"])
-        self.detector = build_detector(dcfg)
+        if resolve_mode(cfg):
+            # felhő mód: a detektor csak előszűrésre és rendszám-kitakarásra kell, néhány képen
+            try:
+                self.detector = build_detector(dict(dcfg, backend="tflite"))
+            except Exception as exc:
+                log.warning("Helyi detektor nem tölthető be (%s) – előszűrés nélkül fut", exc)
+                self.detector = None
+        else:
+            self.detector = build_detector(dcfg)
         self.learner = Learner(cfg, self.store)
         self.linker = Linker(cfg)
         self.presence = Presence(cfg, self.store)
+        self.cloud_mode = resolve_mode(cfg)
+        log.info("Elemzési mód: %s", "FELHŐ (a NAS csak közvetít)" if self.cloud_mode else "helyi")
         # memóriaterv: csak az töltődik be, ami a NAS tartalékának megtartásával belefér
         plan = Planner(cfg, self.start_guard.safe_mode)
         plan.take("sub", "elemző folyamok", n=max(1, len(cfg["cameras"])))
@@ -225,7 +268,7 @@ class App:
             "orszem.faces", fromlist=["FaceRecognizer"]).FaceRecognizer(cfg["faces"]),
             plan=lambda: plan.take("faces", "arcfelismerés"))
         self.audio_clf = None
-        if cfg["audio"]["enabled"] and plan.take("audio", "hangfelismerés"):
+        if cfg["audio"]["enabled"] and not self.cloud_mode and plan.take("audio", "hangfelismerés"):
             try:
                 self.audio_clf = build_classifier(cfg)
             except Exception as exc:
@@ -236,7 +279,7 @@ class App:
         self.fire_model = None
         fcfg = cfg["hazards"]["fire"]
         from .hazards import fire_model_path
-        if fcfg["enabled"] and fcfg["backend"] in ("model", "auto") and fire_model_path(fcfg) \
+        if fcfg["enabled"] and not self.cloud_mode and fcfg["backend"] in ("model", "auto") and fire_model_path(fcfg) \
                 and plan.take("fire", "tűz/füst modell"):
             try:
                 self.fire_model = build_fire_model(fcfg)
@@ -254,6 +297,13 @@ class App:
         self.watchdog = Watchdog(cfg)
         release_memory()
         self.describer = Describer(cfg, cfg["data_dir"], self.faces, self.plates)
+        self.describer.detector = self.detector
+        self.cloud = C.CloudAnalyzer(cfg, self.describer, self.store)
+        self.habits = Habits(cfg, self.store)
+        self.unknown = UnknownFaces(cfg, cfg["data_dir"]) if (self.faces is not None and self.cloud_mode) else None
+        self.scenes = SceneStore(cfg["data_dir"])
+        self.scene_ai = SceneAnalyzer(cfg, self.describer, self.scenes)
+        self._last_report_day = None
         self.mailer = Mailer(cfg)
         self.pool = cf.ThreadPoolExecutor(1, thread_name_prefix="finalize")
         self.alert_pool = cf.ThreadPoolExecutor(1, thread_name_prefix="alert")   # sürgős jelzések: nem várnak a leírásokra
@@ -316,6 +366,303 @@ class App:
     def on_incident(self, cam: Camera, inc):
         self.pool.submit(self._safe, self.finalize, cam, inc)
 
+    # ------------------------------------------------------------ felhő mód
+    def apply_scene(self, cam: Camera, scene: dict | None):
+        """Új helyszín-értelmezés (vagy törlés) élő alkalmazása újraindítás nélkül."""
+        cc = cam.cfg["camera"]
+        cam.scene_info = scene
+        zl, ml, cam.auto_zones = merge_zones(cc["zones"], cc["masks"], scene, self.cfg["scene"].get("mask_street", False))
+        cam.zones = ZoneSet(zl, ml)
+        if hasattr(cam.engine, "set_zones"):
+            cam.engine.set_zones(cam.zones)
+
+    def _scene_job(self, cam: Camera, img):
+        res = self.scene_ai.analyze(cam.id, img)
+        if res is not None:
+            self.apply_scene(cam, res)
+
+    def _scene_frame(self, cam: Camera):
+        if cam.hd is not None:
+            got = cam.hd.latest(max_age=10)
+            if got is not None:
+                return got[0]
+        return cam.last_frame
+
+    def scene_extra(self, cam: Camera, ts: float) -> list[str]:
+        out = []
+        sc = getattr(cam, "scene_info", None)
+        if sc and sc.get("leiras"):
+            out.append("A helyszín (az MI korábbi értelmezése): " + sc["leiras"])
+        try:
+            out += self.habits.prompt_lines(ts)
+        except Exception as exc:
+            log.debug("szokás-összefoglaló hiba: %s", exc)
+        return out
+
+    def _media(self, cam: Camera, s, until: float | None = None) -> tuple[list, dict]:
+        """Klip és hang a Gemininek (base64 részek) + leíró adatok a naplóhoz."""
+        import base64
+        cc = self.cfg["cloud"]
+        out, info = [], {}
+        if self.cfg["llm"]["provider"] != "gemini":
+            return out, info
+        end = until or s.end or s.last_motion
+        if cc.get("video", True) and len(s.clip) >= 3:
+            res = encode_clip(list(s.clip), float(cc.get("clip_max_seconds", 30)), float(cc.get("clip_fps", 2.0)),
+                              redact=lambda im: self.describer.redact_faces(cam.zones.apply_privacy_mask(im)))
+            if res is not None:
+                data, fps = res
+                t0 = s.clip[0][0]
+                out.append({"mime": "video/mp4", "data": base64.b64encode(data).decode(), "fps": fps,
+                            "label": f"Videóklip az eseményről ({dt.datetime.fromtimestamp(t0):%H:%M:%S}-tól, "
+                                     f"{end - t0:.0f} mp, arcok kitakarva):"})
+                info["klip_mp"] = round(end - t0, 1)
+                info["klip_kb"] = round(len(data) / 1024)
+                info["_clip_bytes"] = data
+        if cc.get("audio", True) and cam.audio_ring is not None:
+            t0 = (s.clip[0][0] if s.clip else s.start) - 0.5
+            w = cam.audio_ring.wav(t0, end + 1, float(cc.get("clip_max_seconds", 30)))
+            if w:
+                out.append({"mime": "audio/wav", "data": base64.b64encode(w).decode(),
+                            "label": "A kamera mikrofonjának hangja ugyanerről az időszakról:"})
+                info["hang_mp"] = round((len(w) - 44) / 2 / AudioRing.RATE, 1)
+        return out, info
+
+    def _faces(self, cam: Camera, s, imgs: list, stamps: list, person: bool = True) -> list[dict]:
+        """Arcok az állóképeken és (ha kérve és személy látszik) a klip képkockáin – helyben."""
+        if self.faces is None:
+            return []
+        pics = list(zip(imgs, stamps))
+        if self.cfg["faces"].get("scan_clip", True) and s.clip and person:
+            for ts, j in s.clip:
+                im = cv2.imdecode(np.frombuffer(j, np.uint8), cv2.IMREAD_COLOR)
+                if im is not None:
+                    pics.append((cam.zones.apply_privacy_mask(im), ts))
+        try:
+            return scan_faces(self.faces, pics, cam.zones, scope=self.cfg["faces"].get("unknown_scope", "mindenhol"))
+        except Exception as exc:
+            log.warning("Arcfelismerés hiba: %s", exc)
+            return []
+
+    def _cloud_extra(self, cam: Camera, s) -> list[str]:
+        extra = self.scene_extra(cam, s.start)
+        if self.cfg["cloud"].get("day_context", True):
+            try:
+                extra += self.habits.day_lines(s.start, {c.id: c.name for c in self.cameras})
+            except Exception as exc:
+                log.debug("napi összefüggések hiba: %s", exc)
+        return extra
+
+    def _cloud_images(self, cam: Camera, s, n: int) -> list:
+        chosen = C.pick_frames(s, n)
+        return [cam.zones.apply_privacy_mask(hd if hd is not None else sd) for _, sd, hd, _ in chosen]
+
+    @staticmethod
+    def _own_motion(s) -> bool:
+        """Volt-e mozgás a saját területen is (nem csak a kerítés előtti sávban)."""
+        return "own_motion" in s.flags
+
+    def _objects(self, cam: Camera, imgs: list, perimeter: bool = False) -> set:
+        """Helyi előszűrés: van-e ember/jármű/állat a saját területen (néhány képen, olcsó).
+        Kerítés előtti ácsorgásnál a sávban álló személy is számít."""
+        out = set()
+        if self.detector is None:
+            return {"?"}
+        groups = {"person": "person", "car": "vehicle", "truck": "vehicle", "bus": "vehicle",
+                  "motorcycle": "vehicle", "bicycle": "vehicle", "dog": "animal", "cat": "animal"}
+        for img in imgs:
+            for d in self.detector.detect(img):
+                g = groups.get(d.label)
+                if not g:
+                    continue
+                if cam.zones.zones:
+                    ax, ay = anchor_point(d.label, d.box)
+                    own = [z for z in cam.zones.zones_at(ax, ay, d.label)
+                           if cam.zones.by_name(z) and (cam.zones.by_name(z).own or (
+                               perimeter and g == "person" and cam.zones.by_name(z).role == "perimeter"))]
+                    if not own:
+                        continue
+                out.add(g)
+        return out
+
+    def cloud_interim(self, cam: Camera, s):
+        """Hosszabb eseménynél korai elemzés: ha veszélyes, nem várunk a végéig."""
+        imgs = self._cloud_images(cam, s, 3)
+        names = []
+        for i in imgs:
+            names += [n for n in C.identify_faces(self.faces, i) if n not in names]
+        media, _ = self._media(cam, s, until=time.time())
+        r = self.cloud.analyze(s, imgs, names, cam.engine.is_night(s.start), cam.zones, self._cloud_extra(cam, s),
+                               media=media, stamps=[f[0] for f in C.pick_frames(s, 3)])
+        if not r or not r["notify"] or r["priority"] < 3:
+            return
+        hazard = r["cat"] in C.HAZARD_CATS
+        if not self.notify_ok(r["priority"], hazard=hazard) or not self.mailer.allowed(
+                f"cloud:{cam.id}:{r['cat']}", r["priority"], hazard=hazard):
+            return
+        s.flags.add("interim_sent")
+        ev = {"id": s.id, "camera": cam.name, "start_ts": s.start, "title": r["title"] + " (folyamatban)",
+              "description": r["text"], "priority": r["priority"], "interim": 1, "show_camera": self._multi()}
+        jpgs = [cv2.imencode(".jpg", i, [int(cv2.IMWRITE_JPEG_QUALITY), 85])[1].tobytes() for i in imgs]
+        self.mailer.send(self.mailer.event_message(ev, [_resize_jpeg(j) for j in jpgs], jpgs, self.web_url))
+
+    def cloud_finalize(self, cam: Camera, s):
+        cc = self.cfg["cloud"]
+        night = cam.engine.is_night(s.start)
+        imgs = self._cloud_images(cam, s, int(cc.get("max_images", 4)))
+        stamps = [f[0] for f in C.pick_frames(s, int(cc.get("max_images", 4)))]
+        objs = self._objects(cam, imgs, perimeter="kerites_elott" in s.flags) if cc.get("prefilter", True) else {"?"}
+        groups = self._faces(cam, s, imgs, stamps, person=bool(objs & {"person", "?"}))
+        names = [g["name"] for g in groups if g["name"]]
+        face_lines, face_meta, face_rec = [], [], 0
+        if self.unknown is not None and self.cfg["faces"].get("remember_unknown", True):
+            for g in groups:
+                if g["name"] or not g["own"]:
+                    continue
+                try:
+                    st = self.unknown.remember(g, s.start, s.id, cam.id)
+                except Exception as exc:
+                    log.warning("Ismeretlen arc rögzítése sikertelen: %s", exc)
+                    continue
+                face_rec = max(face_rec, st["today"])
+                face_meta.append({"ismeretlen": st["id"], "ma": st["today"], "napok": st["days"]})
+                face_lines.append(f"Helyi arcfelismerés: ismeretlen személy (#{st['id']}) – ma {st['today']}. alkalommal "
+                                  f"látható (először {dt.datetime.fromtimestamp(st['first_today']):%H:%M}), "
+                                  f"eddig {st['days']} különböző napon.")
+        r = None
+        if not objs and not names and s.max_area < float(cc.get("prefilter_min_area", 0.03)):
+            r = {"cat": "semmi", "priority": 0, "notify": False, "title": "Mozgás azonosítható objektum nélkül",
+                 "text": "Kisebb mozgás volt a saját területen, ember, jármű vagy állat nem látszott.",
+                 "reason": "helyi előszűrés – nem ment felhőbe", "source": "local"}
+        # csak a kerítés előtti sávban volt mozgás: elemzés csak akkor, ha személy áll ott (autó, árnyék nem számít)
+        only_perimeter = ("kerites_elott" in s.flags and cc.get("prefilter", True) and not self._own_motion(s)
+                          and objs.isdisjoint({"person", "?"}) and not names)
+        if r is None and only_perimeter:
+            r = {"cat": "semmi", "priority": 0, "notify": False, "title": "Mozgás a kerítés előtt",
+                 "text": "Mozgás volt a kerítés előtti sávban, de személy nem látszott.",
+                 "reason": "helyi előszűrés – nem ment felhőbe", "source": "local"}
+        if r is None:
+            media, minfo = self._media(cam, s)
+            r = self.cloud.analyze(s, imgs, names, night, cam.zones, self._cloud_extra(cam, s) + face_lines,
+                                   media=media, stamps=stamps)
+            if r is not None:
+                r["source"] = "ai"
+                r["ai_raw"] = {"cat": r["cat"], "priority": r["priority"], "notify": r["notify"]}
+                r["media"] = {k: v for k, v in minfo.items() if not k.startswith("_")}
+                r["_clip"] = minfo.get("_clip_bytes")
+        if r is None:                                 # MI nem elérhető: óvatos helyi tartalék
+            person = "person" in objs or bool(names)
+            prio = (2 if night else 1) if person else (1 if objs else 0)
+            r = {"cat": "ismeros" if names else ("szemely" if person else "semmi"),
+                 "priority": prio, "notify": bool(cc.get("fallback_notify", True)) and prio >= 2,
+                 "title": "Mozgás a saját területen" + (" – személy" if person else ""),
+                 "text": ("Ismerős: " + ", ".join(names) + ". " if names else "") +
+                         "A felhős MI-elemzés most nem volt elérhető; a helyi előszűrés " +
+                         ("személyt" if person else ("járművet vagy állatot" if objs else "csak mozgást")) + " látott.",
+                 "reason": "tartalék (MI nem elérhető)", "source": "fallback"}
+        prio = r["priority"]
+        hazard = r["cat"] in C.HAZARD_CATS
+        if names and r["cat"] == "szemely" and prio <= 2:
+            r["cat"] = "ismeros"
+        kinds = [C.KIND_OF[r["cat"]]]
+        adj, why = self.learner.priority_adjust(cam.id, kinds, [], night)
+        if adj and not hazard and prio > 0:
+            prio = max(0, prio + adj)
+            r["reason"] = (r["reason"] + " · " if r["reason"] else "") + why
+        # tanult szokások: megszokott → csendes, szokatlan → éberebb (veszélyre és gyanúsra nem hat)
+        h_adj, h_state = 0, ""
+        if r["cat"] != "semmi":
+            try:
+                a = self.habits.assess(s.start, r["cat"], names, r.get("tag", ""))
+                h_state = a["state"]
+                prio, r["notify"], h_adj, why = self.habits.adjust(dict(r, priority=prio), a, names, night)
+                if why:
+                    r["reason"] = (r["reason"] + " · " if r["reason"] else "") + why
+            except Exception as exc:
+                log.warning("Szokás-értékelés hiba: %s", exc)
+        if "kerites_elott" in s.flags and r["cat"] == "semmi" and r.get("source") == "ai":
+            r["title"] = "Elhaladt / megállt a kerítés előtt"
+        # visszatérő idegen: ugyanaz a külső megjelenés aznap többször (terepszemle) – az MI mellett helyi háló is
+        rec_cat = "elhaladt" if ("kerites_elott" in s.flags and r["cat"] == "semmi") else r["cat"]
+        rec = 0
+        if r.get("source") in ("ai", "fallback"):
+            try:
+                rec = self.habits.recurrence(s.start, rec_cat, names, r.get("tag", ""), r.get("look", ""))
+            except Exception as exc:
+                log.debug("visszatérés-számlálás hiba: %s", exc)
+            lim = int(cc.get("recurrence_alert", 3))
+            if lim and max(rec, face_rec) >= lim and not hazard and prio < 2 and h_adj >= 0:
+                prio, r["notify"] = (3 if night else 2), True
+                if face_rec >= rec:
+                    r["title"] = f"Visszatérő ismeretlen személy – ma {face_rec}. alkalommal"
+                    top = max(face_meta, key=lambda m: m["ma"])
+                    why = f"ugyanez az arc (ismeretlen #{top['ismeretlen']}) ma már {face_rec - 1}× járt itt"
+                else:
+                    r["title"] = f"Visszatérő idegen – ma {rec}. alkalommal"
+                    why = f"ugyanilyen külsejű szereplő ({r.get('look') or r.get('tag')}) ma már {rec - 1}× járt itt"
+                r["reason"] = (r["reason"] + " · " if r["reason"] else "") + why
+            rec = max(rec, face_rec)
+        stamp = dt.datetime.fromtimestamp(s.start)
+        folder = os.path.join(self.cfg["data_dir"], "events", stamp.strftime("%Y/%m/%d"), s.id)
+        os.makedirs(folder, exist_ok=True)
+        q = [int(cv2.IMWRITE_JPEG_QUALITY), 85]
+        jpgs, paths = [], []
+        box = r.get("box")
+        mark = None
+        for i, img in enumerate(imgs, 1):
+            j = cv2.imencode(".jpg", img, q)[1].tobytes()
+            p = os.path.join(folder, f"kep_{i:02d}{'_hd' if img.shape[1] > 1000 else ''}.jpg")
+            with open(p, "wb") as fh:
+                fh.write(j)
+            jpgs.append(j)
+            paths.append(p)
+            if box and box["img"] == i - 1:
+                mark = cv2.imencode(".jpg", draw_box(img, box["box"]), q)[1].tobytes()
+        if mark is not None:                       # kiemelt kép elöl (levélben és a naplóban is)
+            p = os.path.join(folder, "kep_00_kiemelt.jpg")
+            with open(p, "wb") as fh:
+                fh.write(mark)
+            jpgs.insert(0, mark)
+            paths.insert(0, p)
+        if r.get("_clip"):
+            with open(os.path.join(folder, "elemzett_klip.mp4"), "wb") as fh:
+                fh.write(r["_clip"])
+        for k, g in enumerate(sorted(groups, key=lambda g: -g["quality"])[:6], 1):    # eseményoldal: „Felvesz”
+            if g["crop"] is not None and g["crop"].size:
+                cv2.imwrite(os.path.join(folder, f"arc_{k:02d}{'_' + g['name'] if g['name'] else ''}.jpg"),
+                            g["crop"], [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+        ev = {"id": s.id, "camera": cam.name, "camera_id": cam.id, "start_ts": s.start, "end_ts": s.end or s.start,
+              "title": r["title"], "description": r["text"] or r["title"], "priority": prio, "kinds": kinds,
+              "labels": sorted(objs - {"?"}), "persons": names, "plates": [],
+              "flags": sorted({"cloud", f"forras:{r.get('source')}"} | ({"night"} if night else set())),
+              "llm": r.get("source") == "ai" or None, "suspicious": int(r["cat"] == "gyanus"),
+              "folder": folder, "images": paths, "clip": "", "interim": 0, "reason": r["reason"],
+              "show_camera": self._multi(), "linked": [],
+              "meta": {"camera_id": cam.id, "cloud": True, "cat": r["cat"], "tracks": [], "zones": [],
+                       "tag": r.get("tag", ""), "look": r.get("look", ""), "szokas": h_state, "szokas_irany": h_adj,
+                       "kerites": sorted(s.flags & {"kerites_elott", "kerites_felol"}), "ismetles": rec,
+                       "arcok": face_meta,
+                       "modell": r.get("model", ""), "elso": r.get("first"), "media": r.get("media") or {},
+                       "arnyek": r.get("shadow"), "mi": r.get("ai_raw"),
+                       "koltseg_usd": round(float(r.get("cost") or 0), 5)}}
+        with open(os.path.join(folder, "esemeny.json"), "w", encoding="utf-8") as fh:
+            json.dump({k: v for k, v in ev.items() if k != "show_camera"}, fh, ensure_ascii=False, indent=1, default=str)
+        self.store.save_event(ev, [])
+        log.info("[%s] %s (p%d, %s%s) – %s", cam.name, ev["title"], prio, r.get("source"),
+                 f", szokás: {h_state}" if h_state else "", ev["description"])
+        sent = "interim_sent" in s.flags
+        if (r["notify"] or hazard) and not sent:
+            if self.notify_ok(prio, hazard=hazard) and self.mailer.allowed(f"cloud:{cam.id}:{r['cat']}", prio, hazard=hazard):
+                msg = self.mailer.event_message(ev, [_resize_jpeg(j) for j in jpgs], jpgs, self.web_url)
+                if self.mailer.send(msg):
+                    self.store.mark_notified(s.id)
+                    sent = True
+        elif sent:
+            log.info("Az eseményről már ment „folyamatban” levél – nincs második")
+        if r.get("source") != "local":
+            self.habits.record(cam.id, s.start, rec_cat, names, r.get("tag", ""), night, prio, sent, h_adj,
+                               r.get("look", ""))
+
     def on_alert(self, cam: Camera, inc, key):
         pool = self.alert_pool if key.split(":")[0] in ("fall", "fight", "weapon") else self.pool
         pool.submit(self._safe, self.interim, cam, inc, key)
@@ -340,7 +687,7 @@ class App:
             "egy " + hu_text.describe_vehicle(t) if t else "valaki")
         where = zone.hol if zone else "a megfigyelt területen"
         if kind == "loiter":
-            title = "Hosszabb ideig ott tartózkodó személy vagy jármű"
+            title = "Hosszabb ideig ott tartózkodó személy"
             text = f"{hu_text._cap(who)} {where} több mint {int(zone.loiter_seconds if zone else 0)} másodperce tartózkodik."
         else:
             title = "Személy a tiltott zónában"
@@ -348,6 +695,7 @@ class App:
         prio = 3
         if not self.notify_ok(prio) or not self.mailer.allowed(f"interim:{cam.id}:{kind}", prio):
             return
+        inc.flags.add("interim_sent")
         snaps = pick_snapshots(inc.snapshots, 2)
         jpgs = [s["hd"] or s["sd"] for s in snaps if s["hd"] or s["sd"]]
         ev = {"id": inc.id, "camera": inc.camera, "start_ts": time.time(), "title": title,
@@ -425,7 +773,7 @@ class App:
         inc = cam.engine.incident
         if inc is not None:
             inc.flags.add(f"linkevent:{eid}")
-        if self.notify_ok(prio, hazard=kind in HAZARD_AUDIO) and self.mailer.allowed(f"audio:{cam.id}:{kind}", prio):
+        if self.notify_ok(prio, hazard=kind in HAZARD_AUDIO) and self.mailer.allowed(f"audio:{cam.id}:{kind}", prio, hazard=kind in HAZARD_AUDIO):
             if self.mailer.send(self.mailer.event_message(dict(ev, show_camera=True), [_resize_jpeg(j) for j in jpgs],
                                                           jpgs, self.web_url)):
                 self.store.mark_notified(eid)
@@ -468,6 +816,10 @@ class App:
         verdict = self.describer.verify_hazard(kind, frames, ctx) if hz["verify_with_llm"] else None
         if verdict is None:
             status = "confirmed" if heard else ("unverified" if hz["notify_unverified"] else "logged")
+            # csak heurisztikus FÜST (láng nélkül), megerősítés nélkül: túl sok a téves (köd, pára) → csak napló
+            if (status == "unverified" and kind == "smoke" and (hit or {}).get("method") == "heuristic"
+                    and not hz["fire"].get("smoke_unverified_notify", False)):
+                status = "logged"
         else:
             status = "confirmed" if verdict["confirmed"] else "rejected"
         log.warning("[%s] Veszélyjelzés: %s → %s", cam.name, kind, status)
@@ -515,7 +867,7 @@ class App:
         else:
             ev = {"id": inc.id, "camera": cam.name, "start_ts": time.time(), "title": title, "description": text,
                   "priority": 3, "interim": 1}
-        if notify and self.notify_ok(3, hazard=True) and self.mailer.allowed(f"hazard:{cam.id}:{kind}", 3):
+        if notify and self.notify_ok(3, hazard=True) and self.mailer.allowed(f"hazard:{cam.id}:{kind}", 3, hazard=True):
             ev_mail = dict(ev, show_camera=True, reason=(verdict or {}).get("certainty") and f"Bizonyosság: {verdict['certainty']}")
             if self.mailer.send(self.mailer.event_message(ev_mail, [_resize_jpeg(j) for j in jpgs], jpgs, self.web_url)) and hit:
                 self.store.mark_notified(ev["id"])
@@ -624,8 +976,11 @@ class App:
         for other_id in linked_ids:
             self.store.add_link(inc.id, other_id)
         log.info("[%s] %s – %s", ["napló", "alacsony", "közepes", "magas"][prio], ev["title"], ev["description"])
+        if "interim_sent" in inc.flags and prio <= 3 and not (set(inc.kinds) & {"package", "restricted_zone"}):
+            suppress_mail = True                  # egy esemény = egy levél: a „folyamatban” levél már elment
+            log.info("Az eseményről már ment „folyamatban” levél – nincs második")
         if suppress_mail:
-            log.info("Kapcsolt esemény – a másik kamera eseménye már ment e-mailben, nincs külön levél")
+            log.info("Kapcsolt esemény vagy már értesített esemény – nincs külön levél")
         elif self.notify_ok(prio):
             key = cam.id + ":" + (",".join(sorted(inc.kinds)) or "esemény")
             if self.mailer.allowed(key, prio):
@@ -650,12 +1005,13 @@ class App:
             st[f"[{c['név']}] kép"] = f"{c['elemző_folyam']} · HD: {c['hd_folyam']} · {c['felbontás']}"
             st[f"[{c['név']}] esemény"] = c["aktív_esemény"]
         st.update({
-            "detektor": self.detector.name, "detektálás_ms": round(self.detector.last_ms, 1),
+            "detektor": (self.detector.name if self.detector else "nincs") + (" (csak előszűrés, felhő mód)" if self.cloud_mode else ""),
+            "detektálás_ms": round(self.detector.last_ms, 1) if self.detector else 0,
             "arcfelismerés": "be" if self.faces else "ki", "rendszámfelismerés": "be" if self.plates else "ki",
             "llm": self.cfg["llm"]["provider"], "llm_neuron_ma": round(b["used"], 1), "llm_hívás_ma": b["calls"],
             "hangfelismerés": ("be" + (f" ({self.audio_clf.last_ms:.0f} ms)" if self.audio_clf.last_ms else "")) if self.audio_clf else "ki",
             "jelenlét": self.presence.status(),
-            "npu": "használatban" if self.detector.name == "rknn" else (npu_info(self.cfg["detection"])["why"] or "elérhető"),
+            "npu": "használatban" if self.detector and self.detector.name == "rknn" else (npu_info(self.cfg["detection"])["why"] or "elérhető"),
             "memória_mb": round(rss_mb(), 1),
             "nas_szabad_memória_mb": round(mem_available_mb()),
             "memóriavédelem": ("takarékos mód · " if self.safe_mode else "") + (
@@ -677,6 +1033,32 @@ class App:
             self._last_cleanup_day = today
             st = self.cfg["storage"]
             self.pool.submit(self._safe, self.store.cleanup, self.cfg["data_dir"], int(st["retention_days"]), float(st["max_gb"]))
+            if self.unknown is not None:
+                self.pool.submit(self._safe, self.unknown.purge)
+        if self.cloud_mode and self.web is not None and getattr(self.web, "admin", None) is not None:
+            from . import tesztmod
+            try:
+                if tesztmod.check_expiry(self.web.admin, now):
+                    self.pool.submit(self._safe, lambda: self.mailer.send(self.mailer.simple_message(
+                        "Teszt mód vége", "A teszt mód lejárt, a normál beállítások visszaálltak. "
+                                          "Az eredmény az admin MI-elemzés kártyáján látható.")))
+            except Exception as exc:
+                log.warning("Teszt mód lejárat-ellenőrzés hiba: %s", exc)
+        if self.cloud_mode:
+            for c in self.cameras:
+                if self.scene_ai.due(c.id, now):
+                    img = self._scene_frame(c)
+                    if img is not None:
+                        self.scene_ai.last_try[c.id] = now
+                        self.pool.submit(self._safe, self._scene_job, c, img.copy())
+            hc = self.cfg["habits"]
+            dnow = dt.datetime.now()
+            if (hc.get("enabled", True) and hc.get("weekly_report", True) and self._last_report_day != today
+                    and dnow.weekday() == int(hc.get("report_weekday", 6)) and dnow.hour >= int(hc.get("report_hour", 19))):
+                self._last_report_day = today
+                if self.habits.observed_days() >= 1:
+                    subj, text = self.habits.report(cam_names={c.id: c.name for c in self.cameras})
+                    self.pool.submit(self._safe, lambda: self.mailer.send(self.mailer.simple_message(subj, text)))
         dg = self.cfg["digest"]
         if dg["enabled"] and self._last_digest_day != today:
             hh, mm = [int(x) for x in dg["time"].split(":")]
@@ -689,7 +1071,7 @@ class App:
         if shed:
             self.pool.submit(self._safe, lambda: self.mailer.send(self.mailer.simple_message(
                 "Memóriavédelem", f"{dt.datetime.now():%Y.%m.%d. %H:%M} – a NAS szabad memóriája elfogyóban volt, ezért "
-                f"az Őrszem kikapcsolta: {shed}. A többi funkció tovább működik; a NAS szolgáltatásai védve vannak. "
+                f"a Gemini Guard kikapcsolta: {shed}. A többi funkció tovább működik; a NAS szolgáltatásai védve vannak. "
                 "Újraindításkor a rendszer újra megpróbálja, ha lesz elég memória.")))
 
     def _digest(self, day):
@@ -703,14 +1085,16 @@ class App:
         self.presence.start()
         for c in self.cameras:
             c.start()
+        if dt.datetime.now().weekday() == int(self.cfg["habits"].get("report_weekday", 6)):
+            self._last_report_day = dt.date.today()          # induláskor ne küldjön heti összefoglalót
         if self.cfg["digest"]["enabled"]:
             now = dt.datetime.now()
             hh, mm = [int(x) for x in self.cfg["digest"]["time"].split(":")]
             if now.time() >= dt.time(hh, mm):
                 self._last_digest_day = now.date()     # induláskor ne küldjön azonnal
-        log.info("Őrszem %s fut – %d kamera, detektor: %s", __version__, len(self.cameras), self.detector.name)
+        log.info("Gemini Guard %s fut – %d kamera, detektor: %s", __version__, len(self.cameras), self.detector.name if self.detector else "nincs")
         if self.mem_skipped or self.safe_mode:
-            msg = (("Az előző indítások rendellenesen értek véget (valószínűleg memóriahiány), ezért az Őrszem "
+            msg = (("Az előző indítások rendellenesen értek véget (valószínűleg memóriahiány), ezért a Gemini Guard "
                     "takarékos módban indult. " if self.safe_mode else "") +
                    f"A NAS szabad memóriája kevés volt, ezért ezek kimaradtak: {', '.join(self.mem_skipped) or '–'}. "
                    "A többi funkció működik. Ha több memória szabadul fel (pl. más alkalmazás korlátozásával), "
@@ -744,7 +1128,7 @@ def ensure_config(path: str):
             log.info("Alapkonfiguráció létrehozva: %s", path)
         else:
             with open(path, "w", encoding="utf-8") as fh:
-                fh.write("# Őrszem konfiguráció – a legtöbb beállítás az admin felületen történik\n")
+                fh.write("# Gemini Guard konfiguráció – a legtöbb beállítás az admin felületen történik\n")
 
 
 def main(argv=None):

@@ -130,6 +130,8 @@ class Engine:
         if learner is not None:
             self.tracker.label_confirm = learner.confirm_bonus(self.cam_id)
         self.suppressed_count = 0
+        self._settling: dict[int, float] = {}
+        self.settled_count = 0
         self.behavior = BehaviorWatcher(cfg["hazards"]["behavior"])
         self.stats = {"detect_ms": 0.0, "frames": 0, "detections": 0}
         self.recent_vehicles: collections.deque = collections.deque(maxlen=200)  # (ts, kulcs)
@@ -164,6 +166,8 @@ class Engine:
     def _step(self, frame: np.ndarray, ts: float, dets: list[Detection], full_scan: bool):
         confirmed, ended, unparked = self.tracker.update(dets, ts, full_scan)
         confirmed = self._learned_filter(confirmed)
+        confirmed = self._outside_filter(confirmed)
+        confirmed = self._settle_filter(confirmed, ts)
         for t in confirmed:
             if t.parked or t.label in WEAPONS:     # fegyvernek látszó tárgy önmagában nem nyit eseményt
                 continue
@@ -201,7 +205,7 @@ class Engine:
                             self._info(inc, veh)
                     inc.add(t.last_ts, "vanish", t.id, self._zone_of(t))
             fh, fw = frame.shape[:2]
-            visible = [t for t in self.tracker.tracks.values() if not t.suppressed]
+            visible = [t for t in self.tracker.tracks.values() if not t.suppressed and not t.outside]
             for kind, tid, ids in self.behavior.check(visible, ts, fw, fh):
                 inc.flags.add(f"hazard_local:{kind}")
                 inc.add(ts, kind, tid, None, ids=ids)
@@ -213,6 +217,64 @@ class Engine:
                         self.ecfg["snapshot_interval_seconds"]):
                     self._snapshot(inc, frame, ts, "folyamat")
             self._maybe_close(frame, ts)
+
+    def _own_area(self, t: Track) -> bool:
+        ax, ay = anchor_point(t.label, t.box)
+        for name in self.zones.zones_at(ax, ay, t.label):
+            z = self.zones.by_name(name)
+            if z is not None and z.own:
+                return True
+        return False
+
+    def _outside_filter(self, confirmed: list[Track]) -> list[Track]:
+        """Ha vannak zónák, azok jelölik a saját területet. Ami végig kívül marad (utcai forgalom,
+        szemközti parkoló autók, járókelők), az nem nyit és nem tart nyitva eseményt. Amint belép
+        egy zónába, rendes objektumként kezeljük."""
+        if not self.zones.zones or not self.ecfg.get("ignore_outside_zones", True):
+            return confirmed
+        out = []
+        for t in confirmed:
+            if self._own_area(t):
+                out.append(t)
+            else:
+                t.outside = True
+        for t in self.tracker.tracks.values():
+            if t.outside and t.confirmed and self._own_area(t):
+                t.outside = False
+                out.append(t)
+        return out
+
+    def _settle_filter(self, confirmed: list[Track], ts: float) -> list[Track]:
+        """Már ott álló jármű ≠ érkezés. Ha egy jármű álló helyzetben „jelenik meg” (újraindítás,
+        éjszakai fényváltás, takarás után újra észlelve), nem nyit eseményt: ha elmozdul, rendes
+        esemény lesz belőle; ha végig áll, csendben „parkoló” lesz (elinduláskor távozást jelez)."""
+        settle = float(self.cfg["events"].get("vehicle_settle_seconds", 10))
+        out = []
+        for t in confirmed:
+            if t.group == "vehicle" and not t.parked and t.displacement(t.first_ts) < 0.02 and settle > 0:
+                t.settling = True
+                self._settling[t.id] = ts
+            else:
+                self._settling.pop(t.id, None)
+                t.settling = False
+                out.append(t)
+        for tid, since in list(self._settling.items()):
+            t = self.tracker.tracks.get(tid)
+            if t is None:
+                self._settling.pop(tid)
+            elif t.displacement(t.first_ts) >= 0.04:          # mégis mozog → valódi érkezés/áthaladás
+                t.settling = False
+                self._settling.pop(tid)
+                out.append(t)
+            elif ts - since >= settle:                        # végig állt → már ott parkolt
+                t.settling = False
+                t.parked = t.stationary = True
+                t.stationary_since = since
+                t.park_pos = center(t.box)
+                self._settling.pop(tid)
+                self.settled_count += 1
+                log.info("[%s] %s#%d már ott álló jármű – nem érkezés", self.cam_id, t.label, t.id)
+        return out
 
     def _learned_filter(self, confirmed: list[Track]) -> list[Track]:
         """Tanult téves-észlelési helyek: az ott álló objektum nem nyit eseményt; ha elmozdul,
@@ -257,7 +319,8 @@ class Engine:
         for z, since in t.zones.items():
             zone = self.zones.by_name(z)
             if zone and zone.loiter_seconds and ts - since >= zone.loiter_seconds and z not in ti.loitered:
-                if t.group in ("person", "vehicle"):
+                # ácsorgás csak személyre: a zónában álló jármű parkolás, nem ácsorgás
+                if t.group == "person":
                     ti.loitered.append(z)
                     inc.flags.add("loitering")
                     inc.add(ts, "loiter", t.id, z, seconds=int(ts - since))
@@ -284,10 +347,11 @@ class Engine:
         if t.group == "vehicle" and ti.plate and ti.plate.get("votes", 0) >= 3 and ti.color:
             return
         zone_objs = [self.zones.by_name(z) for z in t.zones]
-        want_face = self.faces is not None and t.group == "person" and any(
-            z and z.face_recognition for z in zone_objs)
-        want_plate = self.plates is not None and t.group == "vehicle" and any(
-            z and z.plate_recognition for z in zone_objs)
+        no_zones = not self.zones.zones          # zónák nélkül az egész kép saját terület: minden felismerés fut
+        want_face = self.faces is not None and t.group == "person" and (no_zones or any(
+            z and z.face_recognition for z in zone_objs))
+        want_plate = self.plates is not None and t.group == "vehicle" and (no_zones or any(
+            z and z.plate_recognition for z in zone_objs))
         want_color = ti.color is None or (t.group == "person" and ti.clothing is None)
         if not (want_face or want_plate or want_color):
             return
@@ -363,7 +427,7 @@ class Engine:
         zs = self.zones.zones_at(ax, ay, t.label)
         if not zs:
             return None
-        prio = {"restricted": 0, "package": 1, "entrance": 2, "driveway": 3, "private": 4, "street": 5}
+        prio = {"restricted": 0, "package": 1, "entrance": 2, "driveway": 3, "private": 4, "fence": 3, "perimeter": 5, "street": 5}
         return min(zs, key=lambda n: prio.get(self.zones.by_name(n).role, 9))
 
     def _vehicle_near(self, box, exclude: int, at_ts: float | None = None) -> Track | None:
@@ -392,7 +456,7 @@ class Engine:
             pts = (z.polygon.reshape(-1, 2) * [w, h]).astype(np.int32)
             cv2.polylines(img, [pts], True, (200, 200, 200), 1, cv2.LINE_AA)
         for t in self.tracker.tracks.values():
-            if not t.confirmed or t.suppressed:
+            if not t.confirmed or t.suppressed or t.settling or t.outside:
                 continue
             x1, y1, x2, y2 = int(t.box[0] * w), int(t.box[1] * h), int(t.box[2] * w), int(t.box[3] * h)
             col = COLORS.get(t.group, (255, 255, 255))
@@ -467,6 +531,16 @@ class Engine:
                 t.behavior = "animal"
             else:
                 t.behavior = "object"
+        if self.zones.zones:
+            def own(z):
+                zz = self.zones.by_name(z)
+                return zz is not None and zz.own
+            for v in vehicles.values():
+                if v.behavior in ("arrival", "visit"):
+                    if not any(own(z) for _, z in v.stopped_at if z):
+                        v.behavior = "street"          # nem a saját területen állt meg
+                elif not any(own(z) for z in v.zones):
+                    v.behavior = "street"
         persons = [t for t in tracks if t.group == "person"]
         known_p = [t for t in persons if t.face_name]
         unknown_p = [t for t in persons if not t.face_name]
@@ -475,7 +549,7 @@ class Engine:
             prio = max(prio, pr["known_person"])
         for t in unknown_p:
             no_zones = not self.zones.zones          # zónák nélkül az egész kép magánterület
-            if no_zones or any(self.zones.by_name(z).role != "street"
+            if no_zones or any(self.zones.by_name(z).own
                                for z in t.zones if self.zones.by_name(z)):
                 kinds.append("unknown_person")
                 prio = max(prio, pr["unknown_person"])

@@ -30,13 +30,19 @@ CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
   id UNINDEXED, title, description, persons, plates, kinds, tokenize='unicode61 remove_diacritics 2'
 );
 CREATE TABLE IF NOT EXISTS system_log (ts REAL, level TEXT, message TEXT);
+CREATE TABLE IF NOT EXISTS routine (
+  ts REAL, cam TEXT, cat TEXT, who TEXT, tag TEXT, night INTEGER, prio INTEGER, notified INTEGER, adj INTEGER,
+  look TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_routine_ts ON routine(ts);
 CREATE TABLE IF NOT EXISTS feedback (
   id INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT, ts REAL, verdict TEXT, data TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_fb_event ON feedback(event_id);
 """
 # később hozzáadott oszlopok (meglévő adatbázis frissítése)
-MIGRATIONS = {"events": [("linked", "TEXT"), ("meta", "TEXT"), ("camera_id", "TEXT")]}
+MIGRATIONS = {"events": [("linked", "TEXT"), ("meta", "TEXT"), ("camera_id", "TEXT")],
+              "routine": [("look", "TEXT")]}
 
 
 class Store:
@@ -91,6 +97,29 @@ class Store:
                 if y not in cur:
                     cur.append(y)
                     self.db.execute("UPDATE events SET linked=? WHERE id=?", (json.dumps(cur), x))
+            self.db.commit()
+
+    # ---------------------------------------------------------------- szokások
+    def add_routine(self, ts, cam, cat, who, tag, night, prio, notified, adj, look=""):
+        with self._lock:
+            self.db.execute("INSERT INTO routine (ts,cam,cat,who,tag,night,prio,notified,adj,look) "
+                            "VALUES (?,?,?,?,?,?,?,?,?,?)", (ts, cam, cat, who, tag, night, prio, notified, adj, look))
+            self.db.execute("DELETE FROM routine WHERE ts < ?", (time.time() - 120 * 86400,))
+            self.db.commit()
+
+    def routine_since(self, since: float) -> list[dict]:
+        with self._lock:
+            rows = self.db.execute("SELECT * FROM routine WHERE ts>=? ORDER BY ts", (since,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def routine_first(self) -> float | None:
+        with self._lock:
+            r = self.db.execute("SELECT MIN(ts) FROM routine").fetchone()
+        return r[0] if r and r[0] is not None else None
+
+    def clear_routine(self):
+        with self._lock:
+            self.db.execute("DELETE FROM routine")
             self.db.commit()
 
     # ---------------------------------------------------------------- visszajelzés

@@ -70,7 +70,7 @@ def title_for(inc, zones) -> str:
     if "restricted_zone" in k:
         return "Személy a tiltott zónában"
     if "loitering" in k:
-        return "Hosszabb ideig ott tartózkodó személy vagy jármű"
+        return "Hosszabb ideig ott tartózkodó személy"
     if "package" in k:
         return "Valószínű csomagkézbesítés"
     if "repeat_pass" in k:
@@ -102,14 +102,49 @@ def _zone_hova(zones, name):
     return z.hova if z else None
 
 
+def peak_count(tracks) -> int:
+    """Egyszerre látható objektumok legnagyobb száma (a követés szakadásai miatt a követett
+    objektumok száma túlbecsülné a valódi létszámot)."""
+    pts = sorted([(t.first_ts, 1) for t in tracks] + [(t.last_ts or t.first_ts, -1) for t in tracks],
+                 key=lambda x: (x[0], x[1]))
+    cur = best = 0
+    for _, d in pts:
+        cur += d
+        best = max(best, cur)
+    return max(best, 1 if tracks else 0)
+
+
+def _notable_person(p, inc, zones) -> bool:
+    return bool(p.face_name or p.loitered or p.exited_vehicle or p.entered_vehicle
+                or p.behavior in ("arrival", "arrival_by_vehicle", "approach", "visit_by_vehicle")
+                or ("package" in inc.kinds and any(zones.by_name(z) and zones.by_name(z).role == "package"
+                                                   for z in p.zones)))
+
+
+MAX_PERSON_SENTENCES = 3
+MAX_VEHICLE_SENTENCES = 3
+
+
 def describe(inc, zones) -> str:
-    """Folyó szöveges összefoglaló az idővonalból."""
+    """Folyó szöveges összefoglaló az idővonalból. Sok objektumnál (forgalmas utca, csoport)
+    nem sorol fel mindenkit: a lényegeseket írja le, a többit összesíti."""
     sentences: list[str] = []
     tracks = sorted(inc.tracks.values(), key=lambda t: t.first_ts)
+    persons_all = [t for t in tracks if t.group == "person"]
+    notable = [p for p in persons_all if _notable_person(p, inc, zones)]
+    others = [p for p in persons_all if p not in notable]
+    shown_persons = (notable + others)[:MAX_PERSON_SENTENCES]
+    rest_persons = [p for p in persons_all if p not in shown_persons]
+    veh_all = [t for t in tracks if t.group == "vehicle"]
+    veh_street = [v for v in veh_all if v.behavior == "street"]
+    veh_all = [v for v in veh_all if v.behavior != "street"]
+    veh_main = [v for v in veh_all if v.behavior != "passing"]
+    veh_pass = [v for v in veh_all if v.behavior == "passing"]
+    shown_veh = set(id(v) for v in (veh_main + veh_pass)[:MAX_VEHICLE_SENTENCES])
     vehicles = {t.id: t for t in tracks if t.group == "vehicle"}
     said_vehicle = set()
     after: list[str] = []
-    for v in [t for t in tracks if t.group == "vehicle"]:
+    for v in [t for t in tracks if t.group == "vehicle" and id(t) in shown_veh]:
         desc = describe_vehicle(v) + plate_phrase(v)
         stop_zone = v.stopped_at[0][1] if v.stopped_at else None
         where = _zone_hol(zones, stop_zone) or "a kamera látóterében"
@@ -124,7 +159,7 @@ def describe(inc, zones) -> str:
         elif v.behavior == "passing":
             sentences.append(f"Egy {desc} elhaladt a kamera előtt.")
         said_vehicle.add(v.id)
-    for p in [t for t in tracks if t.group == "person"]:
+    for p in sorted(shown_persons, key=lambda t: t.first_ts):
         who = describe_person(p)
         who_cap = _cap(who)
         hova = [h for h in (_zone_hova(zones, z) for z in p.zones) if h]
@@ -155,6 +190,17 @@ def describe(inc, zones) -> str:
         for extra in parts[1:]:
             s += (" " if extra.startswith("és ") else ", ") + extra
         sentences.append(s + ".")
+    if rest_persons:
+        n = max(len(rest_persons) and peak_count(persons_all) - len(shown_persons), 1)
+        t0, t1 = min(p.first_ts for p in rest_persons), max((p.last_ts or p.first_ts) for p in rest_persons)
+        when = f"{hhmm(t0)} és {hhmm(t1)} között" if hhmm(t0) != hhmm(t1) else f"{hhmm(t0)}-kor"
+        sentences.append(f"Rajtuk kívül {when} további {'egy' if n == 1 else f'kb. {n}'} személy haladt át "
+                         f"a látótéren (összesen legfeljebb {peak_count(persons_all)} ember látszott egyszerre).")
+    rest_veh = [v for v in veh_all if id(v) not in shown_veh]
+    if rest_veh:
+        sentences.append(f"További {len(rest_veh)} jármű haladt el a kamera előtt.")
+    if veh_street:
+        sentences.append("A saját területen kívül (utcán) is volt járműforgalom.")
     sentences.extend(after)
     animals = [t for t in tracks if t.group == "animal"]
     if animals:
@@ -176,7 +222,14 @@ def facts_for_llm(inc, zones, token_map: dict) -> str:
              f"Kamera: {inc.camera}"]
     if "night" in inc.flags:
         lines.append("Éjszakai időszak.")
-    for t in sorted(inc.tracks.values(), key=lambda x: x.first_ts):
+    all_tr = sorted(inc.tracks.values(), key=lambda x: x.first_ts)
+    keep = [t for t in all_tr if t.group != "person" or _notable_person(t, inc, zones)][:10]
+    keep += [t for t in all_tr if t not in keep][:max(0, 12 - len(keep))]
+    if len(all_tr) > len(keep):
+        lines.append(f"Összesen {len(all_tr)} követett objektum; egyszerre legfeljebb "
+                     f"{peak_count([t for t in all_tr if t.group == 'person'])} személy látszott. "
+                     "Az alábbiak a legfontosabbak; a többi átlagos áthaladás volt.")
+    for t in sorted(keep, key=lambda x: x.first_ts):
         zone_titles = [zones.by_name(z).title for z in t.zones if zones.by_name(z)]
         desc = f"- #{t.id} {LABEL_HU.get(t.label, t.label)}; viselkedés: {t.behavior or 'ismeretlen'}"
         if zone_titles:

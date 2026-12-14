@@ -100,7 +100,7 @@ class Planner:
         self.budget = self.avail - self.reserve
         self.skipped: list[str] = []
         self.safe_mode = safe_mode
-        log.info("Memória: %.0f MB szabad, tartalék %.0f MB → %.0f MB jut az Őrszemnek%s",
+        log.info("Memória: %.0f MB szabad, tartalék %.0f MB → %.0f MB jut a Gemini Guardnak%s",
                  self.avail, self.reserve, self.budget, " (takarékos mód)" if safe_mode else "")
 
     def take(self, what: str, label: str, n: int = 1) -> bool:

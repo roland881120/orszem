@@ -1,15 +1,77 @@
-# Őrszem – helyi MI-alapú kameraelemző QNAP TS-133-ra
+<img src="app/orszem/static/logo.png" width="96" alt="Gemini Guard logó">
 
-Tapo kamerák (egy vagy több) → Őrszem (detektálás, követés, zónák, arc, rendszám,
-eseményértelmezés, tűz/füst, elesés, dulakodás) → magyar szöveg (Cloudflare Workers AI ingyenes
-keret, vagy helyi sablon) → e-mail + kereshető napló + admin felület.
+# Gemini Guard – MI-alapú otthonőr QNAP TS-133-ra
 
-Nincs új hardver, előfizetés vagy fizetős API. A Tapo alkalmazás és a kamera SD-kártyás felvétele
-változatlanul működik tovább.
+Tapo kamerák → a NAS mozgást figyel és közvetít → a Google Gemini értelmezi az eseményt (képek, rövid
+videó, hang, aznapi előzmények, tanult szokások) → magyar nyelvű e-mail + kereshető, kérdezhető napló +
+admin felület. Arcfelismerés, helyszín-értelmezés és szokástanulás helyben, a NAS-on.
 
-**Telepítés: lásd [TELEPITES.md](TELEPITES.md)** – SSH és parancssor nélkül: a GitHub ingyenesen
-megépíti a csomagot, a NAS-on a Container Station felületén egy szöveg beillesztésével települ,
-a beállítás pedig böngészős varázslóval történik.
+A belső csomagnév és a Docker-image neve marad `orszem` (`ghcr.io/roland881120/orszem`), így a meglévő
+telepítés változtatás nélkül frissíthető.
+
+## 1.8 újdonságai: Gemini Guard
+
+- Új név, logó (a ♊ Ikrek-jel a két ikercsillaggal, Castor és Pollux) és sötét, modern admin felület,
+  eseménynapló és beállító varázsló. Az áttekintés a kamerákat „csillagképként” mutatja, állapot szerinti színnel.
+- A betűtípus (Sora, OFL) a programmal együtt érkezik – internet nélkül is működik a helyi hálón.
+- Adatvédelmi korlátozások nincsenek beégetve, mind az adminban állítható: az utca automatikus
+  kitakarása (alapból ki), arcok kitakarása a felhő előtt (alapból ki), ismeretlen arcok köre
+  (mindenhol / csak a telken) és megőrzése (alapból nincs automatikus törlés). Amit nem akarsz
+  rögzíteni, azt a „Kamerák és zónák” lapon kézi kitakarással jelöld ki.
+
+## 1.7 újdonságai: arcfelismerés felhő módban (teljesen helyben)
+
+- Arckeresés az állóképeken (HD) és a klip képkockáin (ha személy látszik), személyenként a legjobb arckép.
+- Az eseményoldalon megjelennek az arcok („Felvesz” gombbal ismerőssé tehetők).
+- Ismeretlen arcok megjegyzése: csak a telken belül (utca, kerítés előtti sáv soha), helyben, csoportosítva
+  („ismeretlen #3”), 30 nap után automatikus törlés. Admin → Arcok: névadás egy kattintással vagy törlés.
+- Ugyanaz az ismeretlen arc aznap 3. alkalommal → levél. Az MI csak a számlálót kapja, arcot soha.
+- Ismerősök: a levélben név szerint, a szokásokat személyenként tanulja.
+
+## 1.6 újdonságai: a Gemini teljes kihasználása
+
+- **Videó + hang:** az állóképek mellé egy rövid klip (SD, ~2 kép/mp, max. 30 mp, arcok kitakarva) és a
+  kamera mikrofonjának hangja is megy. Az MI így a mozgást (átmászás, próbálgatás, benézés, elesés) és a
+  hangokat (üvegtörés, segélykérés, füstjelző) is érti. A Tapo appban a mikrofon legyen bekapcsolva.
+- **Kétlépcsős ellenőrzés:** az olcsó Flash-Lite mindent megnéz; ami levél lenne (vagy veszély/gyanú),
+  azt a 3.8 Flash még egyszer önállóan átnézi, és az ő döntése érvényes.
+- **Aznapi összefüggések:** az MI látja az aznapi korábbi eseményeket (idő, címke, külső jegyek). Ha
+  ugyanaz az idegen többször elhalad/benéz, vagy egy jármű többször megáll: terepszemle → jelzés.
+  Helyi védőháló is van: ugyanaz a külső aznap 3. alkalommal → levél.
+- **Kiemelés:** a levél első képén keret jelöli, kiről/miről szól az esemény.
+- **Kérdezhető napló:** a webes napló keresőjébe kérdést írva („Járt ma futár?”, „Mi volt tegnap este?”)
+  az MI az eseménynaplóból válaszol, linkekkel.
+- Becsült költség: hívásonként kb. 0,2 cent (Flash-Lite), ellenőrzésenként kb. 1,2 cent (3.8 Flash);
+  átlagos forgalomnál havi kb. 5–14 dollár. A napi plafon (alapból 0,50 $) ezt felülről korlátozza.
+
+## 1.5 újdonságai: magától értelmez és tanul
+
+- **Helyszín-értelmezés:** nappal (9–15 óra között), hetente egyszer az MI egy képből maga felismeri a
+  telek részeit, a kerítést és kaput, a kerítés előtti keskeny sávot és az utcát. Ebből automatikus zónák
+  és utcai kitakarás lesznek. Kézzel csak azt kell kijelölni, amit NE figyeljen (kitakarás) – a kézi rajz
+  mindig erősebb.
+- **Kerítés:** átmászás (a telekre lépő mozgás a kerítés felől indult) → az MI külön ellenőrzi, prioritás 3.
+  A kerítés előtt 12 mp-nél tovább ácsorgó személyről az MI dönti el, hogy befelé figyel-e (gyanús) vagy
+  csak elhalad/telefonál (semmi).
+- **Szokásfigyelés:** ki, mi, mikor szokott lenni (ismerős arcok, visszatérő szereplők, pl. „kék kombi”,
+  „futár”; hétköznap/hétvége, napszak). Megszokott → nincs levél; szokatlan időpont vagy csendes napszakban
+  mozgás → fontosabb. Veszélyre és gyanús viselkedésre soha nem hat. Az első 7 nap csak tanulás. Vasárnap
+  19 órakor heti összefoglaló e-mail arról, mit tanult.
+- **Gemini:** alapmodell `gemini-3.1-flash-lite`, közepes képfelbontás, valós költségszámítás, napi plafon.
+
+## 1.4 újdonsága: felhő mód – a NAS csak közvetít
+
+Ha be van állítva felhős MI (Cloudflare Workers AI ingyenes kerettel, vagy Gemini), a Gemini Guard
+automatikusan felhő módban fut:
+
+* a NAS csak olcsó mozgásfigyelést végez a saját területen (zónák), folyamatos neurális háló nélkül;
+* mozgáskor néhány kulcsképet gyűjt (2K-ból, ha van), az ismerős arcokat helyben azonosítja;
+* a képeket (arcok és rendszámok kitakarva) az MI-nek küldi, ami eldönti, mi történt, mennyire fontos
+  és kell-e e-mail; a „Felesleges” jelöléseidet példaként megkapja, és a háztartás leírását is
+  (admin → Rendszer → MI-elemzés);
+* ha az MI nem elérhető, óvatos helyi tartalék működik.
+
+A helyi mód (admin → Rendszer → MI-elemzés → helyi) továbbra is választható.
 
 ## 1.3 újdonságai
 
@@ -28,7 +90,7 @@ a beállítás pedig böngészős varázslóval történik.
 
 * Első indítási **beállító varázsló** (kamerák kapcsolatteszttel, admin jelszó, e-mail teszttel,
   Cloudflare) – a jelszavak a `config/titkok.yml` fájlba kerülnek (jogosultság: 600).
-* A kamerákhoz az Őrszem közvetlenül kapcsolódik: **egyetlen konténer**, go2rtc nélkül.
+* A kamerákhoz a Gemini Guard közvetlenül kapcsolódik: **egyetlen konténer**, go2rtc nélkül.
 * A **modellek a képbe építve** – a NAS-on nincs külön letöltés.
 * Admin felület: **Élőkép** lap és **Fiókok és kamerák** szerkesztése.
 * GitHub Actions munkafolyamat az ARM64-es kép automatikus építéséhez.

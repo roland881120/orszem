@@ -59,7 +59,5 @@ for url, name, min_size in FILES:
     size = os.path.getsize(path)
     if size < min_size:
         sys.exit(f"HIBA: {name} túl kicsi ({size} bájt) – nem a modell jött le ({url})")
-# rendszámmodellek a fast-alpr gyorsítótárába (~/.cache)
-from fast_alpr import ALPR  # noqa: E402
-ALPR(detector_model="yolo-v9-t-384-license-plate-end2end", ocr_model="cct-xs-v2-global-model", ocr_device="cpu")
+# rendszámfelismerés: kivéve (a fast-alpr nem része a csomagnak)
 print("modellek kész", flush=True)

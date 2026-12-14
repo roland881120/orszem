@@ -87,3 +87,42 @@ def test_fight_vs_walking_together():
     bw2 = BehaviorWatcher(DEFAULTS["hazards"]["behavior"])
     t1, t2 = _track(3, w1), _track(4, w2)
     assert not bw2.check([t1, t2], t1.last_ts, 640, 360)
+
+
+def test_smoke_fog_and_parked_car():
+    """Köd/pára (az egész kép változik) és álló autón megjelenő szürke folt nem füst."""
+    import numpy as np
+    from orszem.config import DEFAULTS, _merge
+    from orszem.hazards import FireWatcher
+    from orszem.zones import ZoneSet
+    cfg = _merge(DEFAULTS, {})["hazards"]["fire"]
+    rng = np.random.default_rng(1)
+    base = np.zeros((360, 640, 3), np.uint8)
+    base[:, :, 0], base[:, :, 1], base[:, :, 2] = 60, 110, 150          # színes (nappali) jelenet
+    base = np.clip(base.astype(int) + rng.integers(-8, 8, base.shape), 0, 255).astype(np.uint8)
+    # 1) köd: az egész kép szürkül
+    fw = FireWatcher(cfg, ZoneSet([], []))
+    hits = []
+    for i in range(12):
+        f = base.copy().astype(np.float32)
+        a = min(0.6, i * 0.06)
+        f = (f * (1 - a) + 170 * a).astype(np.uint8)
+        hits.append(fw.observe(f, 1000 + i * 5, []))
+    assert not any(hits)
+    # 2) álló autó helyén növekvő szürke folt
+    fw = FireWatcher(cfg, ZoneSet([], []))
+    hits = []
+    for i in range(12):
+        f = base.copy()
+        r = 20 + i * 6
+        cv2_circle(f, (320, 200), r)
+        hits.append(fw.observe(f, 2000 + i * 5, [], [(0.35, 0.3, 0.65, 0.8)]))
+    assert not any(hits)
+
+
+def cv2_circle(img, c, r):
+    import cv2
+    over = img.copy()
+    cv2.circle(over, c, r, (175, 175, 175), -1)
+    over = cv2.GaussianBlur(over, (31, 31), 0)
+    img[:] = cv2.addWeighted(img, 0.4, over, 0.6, 0)

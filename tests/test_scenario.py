@@ -125,7 +125,7 @@ def test_delivery_scenario():
     jpg = cv2.imencode(".jpg", frame_with())[1].tobytes()
     msg = Mailer(cfg).event_message(ev, [jpg], [jpg])
     raw = msg.as_bytes()
-    assert b"Intelligens kamera" in raw or "Intelligens kameraértesítés" in msg["Subject"]
+    assert "Gemini Guard" in msg["Subject"]
     assert len(list(msg.iter_attachments())) == 1
 
 

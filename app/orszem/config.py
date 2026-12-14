@@ -65,6 +65,8 @@ DEFAULTS: dict[str, Any] = {
     },
     "events": {
         "quiet_seconds": 15,
+        "vehicle_settle_seconds": 10,
+        "ignore_outside_zones": True,     # ha vannak zónák: a zónákon kívüli forgalom (utca) nem esemény     # állva észlelt jármű ennyi idő után „már ott állt” (nem érkezés)
         "max_duration_seconds": 600,
         "night_hours": [22, 6],
         "snapshot_interval_seconds": 4,
@@ -96,9 +98,13 @@ DEFAULTS: dict[str, Any] = {
         "threshold": 0.40,
         "min_face_px": 36,
         "score_threshold": 0.8,
+        "scan_clip": True,                # felhő mód: a klip minden képkockáján is keres arcot
+        "remember_unknown": True,         # ismeretlen arcok csoportosítása (helyben)
+        "unknown_scope": "mindenhol",     # mindenhol | telek (csak a saját területen látott arcok)
+        "unknown_days": 0,                # automatikus törlés ennyi nap után; 0 = nincs automatikus törlés
     },
     "plates": {
-        "enabled": True,
+        "enabled": False,                  # kikapcsolva (a csomag nem tartalmazza a rendszámolvasót)
         "detector_model": "yolo-v9-t-384-license-plate-end2end",
         "ocr_model": "cct-xs-v2-global-model",
         "min_confidence": 0.6,
@@ -115,11 +121,26 @@ DEFAULTS: dict[str, Any] = {
         "neurons_per_m_output": 27273,
         "daily_neuron_budget": 8500,
         "gemini_api_key": "",
-        "gemini_model": "gemini-2.5-flash-lite",
+        "gemini_model": "gemini-3.1-flash-lite",   # fizetős szint: 0,25 $ / 1M bemenő, 1,50 $ / 1M kimenő token
+        "gemini_media_resolution": "MEDIA_RESOLUTION_MEDIUM",   # képenként ~560 token (Gemini 3)
+        "gemini_thinking_level": "low",
+        "gemini_price_in_per_m": 0.25,
+        "gemini_price_out_per_m": 1.50,
+        "max_usd_per_day": 0.50,          # napi költségplafon (Gemini) – e fölött másnapig helyi tartalék
+        "shadow_model": "",               # teszt: ez a modell is dönt minden eseménynél, de csak naplózásra
+        "escalate": True,                 # kétlépcsős döntés: ami levél lenne, azt az erősebb modell is megnézi
+        "escalation_model": "gemini-3.8-flash",
+        "gemini_prices": {                # USD / 1M token: [bemenet, kimenet] (fizetős szint, 2026. dec.)
+            "gemini-3.1-flash-lite": [0.25, 1.50],
+            "gemini-3.5-flash-lite": [0.30, 2.50],
+            "gemini-2.5-flash-lite": [0.10, 0.40],
+            "gemini-3-flash-preview": [0.50, 3.00],
+            "gemini-3.8-flash": [1.50, 7.50],     # 2026.12.31-ig akciósan 0,75/3,75 – óvatosan a teljes árral számol
+        },
         "max_images": 3,
         "image_max_side": 768,
-        "redact_faces": True,
-        "redact_plates": True,
+        "redact_faces": False,            # arcok kitakarása a felhőbe küldött képeken/klipen (admin: MI-szolgáltatás)
+        "redact_plates": False,
         "timeout_seconds": 45,
         "extra_body": {"chat_template_kwargs": {"enable_thinking": False}},
         "min_priority": 1,
@@ -133,7 +154,7 @@ DEFAULTS: dict[str, Any] = {
         "password": "",
         "from_addr": "",
         "to_addrs": [],
-        "subject_prefix": "Intelligens kameraértesítés",
+        "subject_prefix": "Gemini Guard",
         "min_priority": 2,
         "max_attachments": 4,
         "max_per_hour": 12,
@@ -153,12 +174,15 @@ DEFAULTS: dict[str, Any] = {
             "min_area_ratio": 0.0015,
             "min_flicker": 0.25,
             "smoke_heuristic": True,
+            "smoke_min_saturation": 25,   # ennél színszegényebb képen (éjjel, szürkület) nincs füst-heurisztika
+            "smoke_global_max": 0.20,     # ha a kép ennél nagyobb része változik egyszerre: köd/fényváltás
+            "smoke_unverified_notify": False,   # heurisztikus füst megerősítés nélkül: csak napló, nincs e-mail
             "smoke_min_area_ratio": 0.01,
             "cooldown_minutes": 10,
         },
         "behavior": {"fall": True, "fight": True, "weapon": True, "fall_seconds": 6},
         "verify_with_llm": True,          # felhős képi megerősítés a riasztás előtt
-        "notify_unverified": True,        # ha nincs ellenőrzés (nincs keret/hálózat): „nem megerősített” riasztás
+        "notify_unverified": False,        # ha nincs ellenőrzés (nincs keret/hálózat): „nem megerősített” riasztás
     },
     "audio": {
         # Hangfelismerés a kamera mikrofonjából (YAMNet, helyben). Hang NEM kerül rögzítésre,
@@ -190,6 +214,54 @@ DEFAULTS: dict[str, Any] = {
     },
     "linking": {"enabled": True, "window_seconds": 180},   # két kamera eseményeinek összekötése
     "learning": {"enabled": True, "radius": 0.05, "min_marks": 2, "boring_min": 3, "boring_days": 60},
+    "analysis": {"mode": "auto"},        # auto (felhő, ha van beállított MI) | cloud | local
+    "cloud": {
+        # Felhő mód: a NAS csak mozgást figyel és továbbít; az MI dönt (lásd cloud.py)
+        "context": "",                    # a háztartás leírása az MI-nek (saját autó, háziállat, postás…)
+        "min_motion_checks": 2,           # ennyi egymást követő mozgásos kép indít munkamenetet
+        "frame_interval_seconds": 2.5,
+        "max_frames": 12,
+        "max_images": 4,                  # ennyi kép megy ki eseményenként
+        "interim_after_seconds": 20,      # hosszabb eseménynél közbenső elemzés (gyorsabb riasztás)
+        "quiet_seconds": 8,
+        "max_session_seconds": 90,
+        "max_calls_per_day": 400,
+        "prefilter": True,                # helyi előszűrés: objektum és nagy mozgás nélkül nem hív MI-t
+        "prefilter_min_area": 0.03,
+        "fallback_notify": True,          # ha az MI nem elérhető: éjjel személynél értesít
+        "perimeter": True,                # kerítés előtti sáv figyelése (ácsorgás, benézés)
+        "perimeter_dwell_seconds": 12,    # a kerítés előtti sávban ennyi ideig tartó mozgás = ácsorgás
+        "perimeter_gap_seconds": 6,
+        "fence_link_seconds": 10,         # telekre lépés ennyin belül a sávbeli mozgás után = „kerítés felől”
+        "video": True,                    # rövid klip (SD, ~2 kép/mp) az állóképek mellé – csak Gemininél
+        "clip_fps": 2.0,
+        "clip_max_seconds": 30,
+        "clip_preroll_seconds": 4,
+        "audio": True,                    # a kamera hangja a klip mellé (üvegtörés, kiabálás, füstjelző…)
+        "day_context": True,              # az aznapi korábbi események az MI-nek (terepszemle felismerése)
+        "recurrence_alert": 3,            # ugyanaz az idegen (külső jegyek alapján) ennyiedszerre aznap → jelzés
+    },
+    "scene": {
+        # Helyszín-értelmezés: az MI egy nappali képből maga rajzolja a telek részeit, a kerítést,
+        # a kerítés előtti sávot és a közterületet (helyszin.py). A kézi rajz mindig erősebb.
+        "enabled": True,
+        "refresh_days": 7,
+        "retry_hours": 6,
+        "mask_street": False,             # az MI által felismert közterület automatikus kitakarása (alapból nem)
+    },
+    "habits": {
+        # Szokásfigyelés (habits.py): megszokott → csendes, szokatlan → éberebb
+        "enabled": True,
+        "window_days": 28,
+        "warmup_days": 7,
+        "tolerance_minutes": 60,
+        "unusual_window_minutes": 120,
+        "routine_min_days": 4,
+        "routine_min_share": 0.4,
+        "weekly_report": True,
+        "report_weekday": 6,              # vasárnap
+        "report_hour": 19,
+    },
     "search": {"use_llm": True},          # természetes nyelvű keresés: felhős értelmezés, ha a helyi nem elég
     "digest": {"enabled": True, "time": "20:30", "use_llm": True},
     "storage": {"retention_days": 30, "max_gb": 20, "jpeg_quality": 82},
@@ -226,16 +298,18 @@ def _merge(base: dict, over: dict) -> dict:
 
 
 OVERLAY_NAME = "beallitasok.yml"
-OVERLAY_HEADER = ("# Ezt a fájlt az Őrszem admin felülete írja. A config.yml értékeit írja felül.\n"
+OVERLAY_HEADER = ("# Ezt a fájlt a Gemini Guard admin felülete írja. A config.yml értékeit írja felül.\n"
                   "# Kézzel is szerkeszthető, de a felület mentéskor újraírja.\n")
 # az admin felületről állítható szekciók és kulcsok (minden más csak config.yml-ben)
 OVERLAY_ALLOWED = {
     "email": {"to_addrs", "min_priority", "max_per_hour", "cooldown_seconds", "subject_prefix", "enabled"},
     "digest": {"enabled", "time", "use_llm"},
-    "llm": {"provider", "daily_neuron_budget", "min_priority", "redact_faces", "redact_plates"},
+    "llm": {"provider", "daily_neuron_budget", "min_priority", "redact_faces", "redact_plates", "gemini_model",
+            "max_usd_per_day", "escalate", "escalation_model", "shadow_model", "gemini_media_resolution",
+            "gemini_thinking_level"},
     "storage": {"retention_days", "max_gb"},
     "events": {"night_hours", "quiet_seconds", "priority_rules"},
-    "faces": {"enabled", "threshold"},
+    "faces": {"enabled", "threshold", "remember_unknown", "scan_clip", "unknown_scope", "unknown_days"},
     "plates": {"enabled", "min_confidence", "known"},
     "clips": {"enabled", "max_seconds"},
     "hazards": {"fire", "behavior", "verify_with_llm", "notify_unverified"},
@@ -245,12 +319,17 @@ OVERLAY_ALLOWED = {
     "linking": {"enabled", "window_seconds"},
     "learning": {"enabled"},
     "search": {"use_llm"},
+    "analysis": {"mode"},
+    "cloud": {"context", "max_calls_per_day", "prefilter", "max_images", "fallback_notify",
+              "perimeter_dwell_seconds", "video", "audio", "day_context", "perimeter", "clip_max_seconds", "clip_fps"},
+    "scene": {"enabled", "mask_street"},
+    "habits": {"enabled", "weekly_report"},
 }
 CAMERA_OVERLAY_KEYS = {"name", "zones", "masks", "idle_fps", "active_fps", "use_main_stream",
                        "enabled", "ip", "port", "order"}
 
 SECRETS_NAME = "titkok.yml"
-SECRETS_HEADER = "# Őrszem titkok – a beállító varázsló írja. NE oszd meg. (jogosultság: 600)\n"
+SECRETS_HEADER = "# Gemini Guard titkok – a beállító varázsló írja. NE oszd meg. (jogosultság: 600)\n"
 
 
 def secrets_path(config_path: str) -> str:
@@ -406,12 +485,12 @@ def _validate_zones(zones: list, cam: str) -> None:
         z.setdefault("title", z["name"])
         z.setdefault("hol", f"a(z) {z['title']} területén")
         z.setdefault("hova", f"a(z) {z['title']} területére")
-        z.setdefault("role", "private")   # private | entrance | driveway | package | restricted | street | fire_ignore
+        z.setdefault("role", "private")   # private | entrance | driveway | package | restricted | fence | perimeter | street | fire_ignore
         if z["role"] == "fire_ignore":
             z["objects"] = []             # csak a tűzfigyelésből zár ki, objektumot nem kezel
         z.setdefault("objects", None)
         z.setdefault("loiter_seconds", 0)
-        z.setdefault("face_recognition", z["role"] != "street")
+        z.setdefault("face_recognition", z["role"] not in ("street", "perimeter"))
         z.setdefault("plate_recognition", z["role"] in ("driveway", "street", "private"))
 
 
@@ -464,6 +543,9 @@ def validate(cfg: dict) -> None:
         cfg["email"]["to_addrs"] = [cfg["email"]["username"]]
     if cfg["llm"]["provider"] not in ("cloudflare", "gemini", "none"):
         raise ValueError("llm.provider csak cloudflare | gemini | none lehet.")
+    if cfg["analysis"].get("mode") not in ("auto", "cloud", "local"):
+        raise ValueError("analysis.mode csak auto | cloud | local lehet.")
+    cfg["cloud"]["context"] = str(cfg["cloud"].get("context") or "")[:1500]
     p = cfg["presence"]
     if p.get("mode") not in ("auto", "home", "away"):
         raise ValueError("presence.mode csak auto | home | away lehet.")

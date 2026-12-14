@@ -52,6 +52,10 @@ class Track:
     attrs: dict = field(default_factory=dict)        # szín, név, rendszám, stb.
     velocity: tuple = (0.0, 0.0, 0.0, 0.0)
     suppressed: bool = False                         # tanult téves-észlelési hely (nem nyit eseményt)
+    settling: bool = False                           # álló jármű, még nem dőlt el: érkezett vagy már ott állt
+    park_pos: tuple | None = None                    # a parkoló jármű középpontja
+    outside: bool = False                            # a saját területen (zónákon) kívül: utca, szomszéd
+    unpark_since: float | None = None
 
     @property
     def group(self) -> str:
@@ -168,6 +172,23 @@ class Tracker:
         return tuple(b + v * dt_ for b, v in zip(t.box, t.velocity))
 
     def _update_motion_state(self, t: Track, ts: float, unparked: list):
+        if t.parked:
+            # parkoló jármű: csak tartós, valódi elmozdulás számít indulásnak – az előtte elsétáló
+            # ember vagy a fényváltozás miatt „ugráló” keret nem
+            c = center(t.box)
+            if t.park_pos is None:
+                t.park_pos = c
+            off = ((c[0] - t.park_pos[0]) ** 2 + (c[1] - t.park_pos[1]) ** 2) ** 0.5
+            if off >= max(0.05, self.stat_motion * 3):
+                if t.unpark_since is None:
+                    t.unpark_since = ts
+                elif ts - t.unpark_since >= 2.0:
+                    t.parked = t.stationary = False
+                    t.stationary_since = t.park_pos = t.unpark_since = None
+                    unparked.append(t)
+            else:
+                t.unpark_since = None
+            return
         moved = t.displacement(ts - self.stat_sec)
         long_enough = ts - t.first_ts >= self.stat_sec
         if long_enough and moved < self.stat_motion:
@@ -176,15 +197,15 @@ class Tracker:
                 t.stationary_since = ts
             if t.group == "vehicle" and not t.parked and ts - (t.stationary_since or ts) >= self.parked_sec:
                 t.parked = True
+                t.park_pos = center(t.box)
         elif moved >= self.stat_motion * 2:
-            if t.parked:
-                t.parked = False
-                unparked.append(t)
             t.stationary = False
             t.stationary_since = None
 
     def active(self) -> list[Track]:
-        return [t for t in self.tracks.values() if t.confirmed and not t.parked and not t.suppressed]
+        return [t for t in self.tracks.values()
+                if t.confirmed and not t.parked and not t.suppressed and not t.settling and not t.outside]
 
     def moving(self) -> list[Track]:
-        return [t for t in self.tracks.values() if t.confirmed and not t.stationary and not t.suppressed]
+        return [t for t in self.tracks.values()
+                if t.confirmed and not t.stationary and not t.suppressed and not t.settling and not t.outside]

@@ -8,6 +8,8 @@ import json
 import logging
 import mimetypes
 import os
+
+from . import brand as _brand
 import re
 import shutil
 import threading
@@ -23,29 +25,44 @@ KIND_HU = {"known_person": "ismert személy", "unknown_person": "ismeretlen szem
            "repeat_pass": "visszatérő jármű", "fire": "TŰZ", "smoke": "FÜST", "fall": "elesés",
            "fight": "dulakodás", "weapon": "fegyver", "smoke_alarm": "füstjelző hang", "glass_break": "üvegtörés",
            "scream": "sikoltás/kiabálás", "gunshot": "lövésszerű hang", "car_alarm": "autóriasztó",
-           "dog_bark": "kutyaugatás"}
-FB_BUTTONS = [("ok", "👍 Hasznos"), ("false", "Téves riasztás"), ("boring", "Felesleges"), ("wrong_id", "Rossz név/rendszám")]
+           "dog_bark": "kutyaugatás", "vehicle": "jármű", "person": "személy", "motion": "mozgás", "suspicious": "gyanús", "fight": "dulakodás"}
+FB_BUTTONS = [("ok", "👍 Hasznos"), ("false", "Téves riasztás"), ("boring", "Felesleges"), ("wrong_id", "Rossz név")]
 FB_HU = {"ok": "hasznos", "false": "téves riasztás", "boring": "felesleges", "wrong_id": "rossz azonosítás"}
-PRIO = {0: ("napló", "#888"), 1: ("alacsony", "#4a7"), 2: ("közepes", "#d90"), 3: ("magas", "#d33")}
+PRIO = {0: ("napló", "#3A4770"), 1: ("alacsony", "#9DC1FF"), 2: ("közepes", "#F3B562"), 3: ("magas", "#F2706F")}
 
-CSS = """body{font-family:-apple-system,Segoe UI,Arial,sans-serif;margin:0;background:#f4f4f6;color:#222}
-header{background:#1d2733;color:#fff;padding:10px 14px}header a{color:#fff;text-decoration:none;font-weight:600}
-main{max-width:900px;margin:auto;padding:10px}form.s{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
-input,select,button{font-size:15px;padding:7px;border:1px solid #bbb;border-radius:6px}
-.ev{display:flex;gap:10px;background:#fff;border-radius:8px;padding:8px;margin:8px 0;text-decoration:none;color:inherit;border-left:5px solid #888}
-.ev img{width:132px;height:74px;object-fit:cover;border-radius:5px;flex:none}.meta{color:#666;font-size:13px}
-.tag{display:inline-block;background:#e8ecf2;border-radius:10px;padding:1px 8px;font-size:12px;margin:2px 2px 0 0}
-.big img{width:100%;border-radius:8px;margin:6px 0}.card{background:#fff;border-radius:8px;padding:10px;margin:8px 0}
-video{width:100%;border-radius:8px}.faces img{width:96px;border-radius:6px}
-.fb{display:flex;gap:6px;flex-wrap:wrap}.fb button{background:#fff}.fb button.on{background:#1d2733;color:#fff}
-.interp{font-size:13px;color:#456;margin:2px 0 8px}"""
+STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
+STATIC_TYPES = {"logo.png": "image/png", "sora-latin-wght-normal.woff2": "font/woff2",
+                "sora-latin-ext-wght-normal.woff2": "font/woff2"}
+
+CSS = _brand.BASE_CSS + """
+header.top{position:sticky;top:0;z-index:5;background:#0E1528F2;backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
+header.top .in{max-width:980px;margin:auto;padding:12px 16px;display:flex;align-items:center;gap:18px;flex-wrap:wrap}
+header.top nav{display:flex;gap:4px;margin-left:auto}header.top nav a{color:var(--mut);text-decoration:none;padding:7px 11px;border-radius:9px;font-size:14px}
+header.top nav a:hover{color:var(--ink);background:var(--panel)}
+main{max-width:980px;margin:auto;padding:18px 16px 60px}
+form.s{display:flex;flex-wrap:wrap;gap:8px;margin:4px 0 14px}form.s input[name=q]{flex:1 1 100%;font-size:16px;padding:12px 14px}
+.ev{display:flex;gap:14px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:10px;margin:10px 0;
+text-decoration:none;color:inherit;border-left:4px solid var(--line);transition:border-color .15s}
+.ev:hover{border-color:#43568A}.ev b{font-weight:600}
+.ev img{width:144px;height:81px;object-fit:cover;border-radius:10px;flex:none;background:#0A1020}.meta{color:var(--mut);font-size:13px}
+.tag{display:inline-block;background:var(--deep);border:1px solid var(--line);border-radius:999px;padding:1px 9px;font-size:12px;margin:3px 3px 0 0;color:var(--mut)}
+.big img{width:100%;border-radius:12px;margin:8px 0;display:block}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:16px 18px;margin:12px 0}
+video{width:100%;border-radius:12px;background:#0A1020}.faces img{width:96px;border-radius:10px;border:1px solid var(--line)}
+.fb{display:flex;gap:8px;flex-wrap:wrap}.fb button.on{background:var(--castor);color:#0F1A33;border-color:var(--castor)}
+.interp{font-size:13px;color:var(--mut);margin:-6px 0 12px}
+details summary{cursor:pointer;color:var(--castor)}
+@media (max-width:600px){.ev img{width:104px;height:66px}header.top nav{margin-left:0}}
+"""
 
 
 def _page(title: str, body: str) -> bytes:
     return (f"<!doctype html><html lang='hu'><head><meta charset='utf-8'>"
-            f"<meta name='viewport' content='width=device-width,initial-scale=1'><title>{html.escape(title)}</title>"
-            f"<style>{CSS}</style></head><body><header><a href='/'>Őrszem · eseménynapló</a>"
-            f" &nbsp; <a href='/status' style='font-weight:400'>állapot</a> &nbsp; <a href='/admin' style='font-weight:400'>admin</a></header><main>{body}</main></body></html>").encode()
+            f"<meta name='viewport' content='width=device-width,initial-scale=1'><title>{html.escape(title)} · {_brand.NAME}</title>"
+            f"{_brand.HEAD}<style>{CSS}</style></head><body><header class='top'><div class='in'>"
+            f"<a href='/' class='home' style='text-decoration:none'>{_brand.lockup('Eseménynapló', 30)}</a>"
+            f"<nav><a href='/'>Napló</a><a href='/status'>Állapot</a><a href='/admin'>Admin</a></nav></div></header>"
+            f"<main>{body}</main></body></html>").encode()
 
 
 class WebServer:
@@ -92,6 +109,22 @@ class WebServer:
                 self.wfile.write(body)
 
             def do_GET(self):
+                u0 = urlparse(self.path).path
+                if u0 == "/logo.png" or u0.startswith("/static/"):          # logó, betűtípus: hitelesítés nélkül
+                    name = "logo.png" if u0 == "/logo.png" else os.path.basename(u0)
+                    fp = os.path.join(STATIC_DIR, name)
+                    if name in STATIC_TYPES and os.path.isfile(fp):
+                        with open(fp, "rb") as fh:
+                            data = fh.read()
+                        self.send_response(200)
+                        self.send_header("Content-Type", STATIC_TYPES[name])
+                        self.send_header("Cache-Control", "public, max-age=604800")
+                        self.send_header("Content-Length", str(len(data)))
+                        self.end_headers()
+                        self.wfile.write(data)
+                    else:
+                        self._send(404, b"")
+                    return
                 if not self._authed():
                     return
                 u = urlparse(self.path)
@@ -223,7 +256,7 @@ class WebServer:
             f"<option {'selected' if c == cam else ''}>{html.escape(c)}</option>" for c in cams) + "</select>") if len(cams) > 1 else ""
         opts = "".join(f"<option value='{k}' {'selected' if k == kind else ''}>{v}</option>" for k, v in KIND_HU.items())
         popts = "".join(f"<option value='{k}' {'selected' if k == prio else ''}>{v[0]}+</option>" for k, v in PRIO.items())
-        form = (f"<form class='s'><input name='q' placeholder='Kérdezz: pl. tegnapi csomagok, fehér autó múlt héten' value='{html.escape(qs.get('q', ''))}' style='flex:1;min-width:180px'>"
+        form = (f"<form class='s'><input name='q' placeholder='Kérdezz: pl. tegnapi csomagok, fehér autó múlt héten' value='{html.escape(qs.get('q', ''))}'>"
                 f"<input type='date' name='nap' value='{html.escape(day)}'><select name='tipus'><option value=''>minden típus</option>{opts}</select>"
                 f"{copts}<select name='prio'>{popts}</select><button>Keres</button></form>")
         items = []
@@ -238,6 +271,19 @@ class WebServer:
         if interp:
             form += (f"<div class='interp'>Értelmezés: {html.escape(interp)} · "
                      f"<a href='/?q={quote(q)}&pontos=1'>pontos szöveges keresés</a></div>")
+        if q and qs.get("pontos") != "1" and self.app is not None:
+            from .kerdes import answer, is_question
+            if is_question(q):
+                a = answer(self.app.describer, self.store, q, getattr(self.app, "habits", None))
+                if a and a["valasz"]:
+                    refs = ""
+                    for eid in a["esemenyek"]:
+                        le = self.store.get(eid)
+                        if le:
+                            refs += (f"<div><a href='/event/{quote(eid)}'>{dt.datetime.fromtimestamp(le['start_ts']):%m.%d. %H:%M} · "
+                                     f"{html.escape(le['title'])}</a></div>")
+                    form += (f"<div class='card' style='border-left:4px solid var(--castor)'><b>Az MI válasza</b>"
+                             f"<p style='font-size:16px;line-height:1.45;margin:6px 0'>{html.escape(a['valasz'])}</p>{refs}</div>")
         return _page("Eseménynapló", form + ("".join(items) or "<p>Nincs találat.</p>"))
 
     def event_page(self, e: dict) -> bytes:
@@ -250,6 +296,36 @@ class WebServer:
         clip = ""
         if e.get("clip") and os.path.exists(e["clip"]):
             clip = f"<div class='card'><video controls preload='none' src='{self._media_url(e['clip'])}'></video></div>"
+        elif os.path.exists(os.path.join(e["folder"] or "", "elemzett_klip.mp4")):
+            clip = (f"<details class='card'><summary>Az MI-nek elküldött klip (arcok kitakarva)</summary><video controls "
+                    f"preload='none' style='width:100%' src='{self._media_url(os.path.join(e['folder'], 'elemzett_klip.mp4'))}'>"
+                    f"</video></details>")
+        meta = e.get("meta") or {}
+        if isinstance(meta, str):
+            try:
+                meta = json.loads(meta)
+            except Exception:
+                meta = {}
+        ai_bits = []
+        if meta.get("modell"):
+            ai_bits.append("MI: " + html.escape(meta["modell"]))
+        if meta.get("elso"):
+            f0 = meta["elso"]
+            ai_bits.append(f"ellenőrizve (előzetes: {html.escape(str(f0.get('cat')))}/p{f0.get('priority')})")
+        md = meta.get("media") or {}
+        if md.get("klip_mp"):
+            ai_bits.append(f"klip {md['klip_mp']:.0f} mp")
+        if md.get("hang_mp"):
+            ai_bits.append(f"hang {md['hang_mp']:.0f} mp")
+        if meta.get("szokas") and meta["szokas"] not in ("tanul",):
+            ai_bits.append("szokás: " + html.escape(meta["szokas"]))
+        if meta.get("ismetles", 0) >= 2:
+            ai_bits.append(f"ma {meta['ismetles']}. alkalommal")
+        if meta.get("look"):
+            ai_bits.append("külső: " + html.escape(meta["look"]))
+        if e.get("reason"):
+            ai_bits.append("indok: " + html.escape(e["reason"]))
+        ai_html = f"<div class='meta'>{' · '.join(ai_bits)}</div>" if ai_bits else ""
         faces = sorted(f for f in os.listdir(e["folder"]) if f.startswith("arc_")) if os.path.isdir(e["folder"]) else []
         face_html = ""
         if faces:
@@ -275,10 +351,10 @@ class WebServer:
         fb_html = (f"<div class='card'><b>Visszajelzés</b> <span class='meta'>{('jelenleg: ' + FB_HU[cur]) if cur else 'a rendszer ebből tanul'}</span>"
                    f"<div class='fb' style='margin-top:6px'>{fb}</div><div class='meta' style='margin-top:4px'>Téves: nem volt ott semmi (árnyék, bokor, fény). "
                    f"Felesleges: valós, de nem érdekel (pl. postás). A tanult szabályok az admin → Rendszer lapon törölhetők.</div></div>")
-        body = (f"<div class='card' style='border-left:5px solid {col}'><h2 style='margin:4px 0'>{html.escape(e['title'])}</h2>"
+        body = (f"<div class='card' style='border-left:4px solid {col}'><h2 style='margin:4px 0'>{html.escape(e['title'])}</h2>"
                 f"<div class='meta'>{html.escape(e['camera'] or '')} · {start:%Y.%m.%d. %H:%M:%S} – {end:%H:%M:%S} · prioritás: {p} · "
                 f"{'felhős szövegezés' if e.get('llm') else 'helyi szövegezés'}</div>{tags}"
-                f"<p style='font-size:16px;line-height:1.45'>{html.escape(e['description'])}</p>{persons}{plates}{links}</div>"
+                f"<p style='font-size:16px;line-height:1.45'>{html.escape(e['description'])}</p>{persons}{plates}{links}{ai_html}</div>"
                 f"{clip}<div class='big'>{imgs}</div>{fb_html}{face_html}<details class='card'><summary>Elemzőképek (jelölésekkel)</summary>"
                 f"<div class='big'>{sd_html}</div></details>")
         return _page(e["title"], body)
