@@ -88,16 +88,55 @@ def _jpeg_b64(img: np.ndarray, max_side: int) -> str:
     return base64.b64encode(buf.tobytes()).decode()
 
 
-def _parse_json(text: str) -> dict | None:
+def repair_json(text: str) -> dict | None:
+    """JSON-objektum kiolvasása; félbeszakadt válaszból a teljes mezőket menti meg."""
     if not text:
         return None
-    text = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M).strip()
-    m = re.search(r"\{.*\}", text, re.S)
-    if not m:
+    t = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M).strip()
+    i = t.find("{")
+    if i < 0:
         return None
-    try:
-        d = json.loads(m.group(0))
-    except json.JSONDecodeError:
+    t = t[i:]
+    j = t.rfind("}")
+    if j > 0:
+        try:
+            d = json.loads(t[:j + 1])
+            return d if isinstance(d, dict) else None
+        except json.JSONDecodeError:
+            pass
+    # csonka: a legutolsó, szerkezeten kívüli vesszőnél levágjuk, és lezárjuk
+    cuts, stack, ins, esc = [], [], False, False
+    for k, ch in enumerate(t):
+        if ins:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                ins = False
+            continue
+        if ch == '"':
+            ins = True
+        elif ch in "{[":
+            stack.append("}" if ch == "{" else "]")
+        elif ch in "}]" and stack:
+            stack.pop()
+        elif ch == "," and len(stack) == 1:
+            cuts.append(k)
+    for k in reversed(cuts):
+        try:
+            d = json.loads(t[:k] + "}")
+            if isinstance(d, dict):
+                d["_csonka"] = True
+                return d
+        except json.JSONDecodeError:
+            continue
+    return None
+
+
+def _parse_json(text: str) -> dict | None:
+    d = repair_json(text)
+    if not d:
         return None
     if not isinstance(d.get("leiras"), str) or not d["leiras"].strip():
         return None
@@ -234,7 +273,8 @@ class Describer:
             if m.get("fps"):
                 part["video_metadata"] = {"fps": float(m["fps"])}
             parts.append(part)
-        gen = {"temperature": 0.2, "maxOutputTokens": 1000, "responseMimeType": "application/json"}
+        maxtok = int(self.cfg.get("max_output_tokens", 8192))
+        gen = {"temperature": 0.2, "maxOutputTokens": maxtok, "responseMimeType": "application/json"}
         extra = {}
         if self.cfg.get("gemini_media_resolution"):
             extra["mediaResolution"] = self.cfg["gemini_media_resolution"]
@@ -254,14 +294,37 @@ class Describer:
         if r.status_code >= 400:
             raise RuntimeError(f"HTTP {r.status_code}: {r.text[:200]}")
         data = r.json()
-        text = "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"] if not p.get("thought"))
+        usd = self._cost(data, model, images)
+        cand = (data.get("candidates") or [{}])[0]
+        if cand.get("finishReason") == "MAX_TOKENS" and repair_json(self._text(cand)) is None:
+            # elfogyott a keret (jellemzően a gondolkodás vitte el): egyszer újra, kevesebb gondolkodással, nagyobb kerettel
+            log.warning("Gemini: a válasz a tokenkeretnél megszakadt (%s), újrapróbálom", maxtok)
+            g = dict(g, maxOutputTokens=min(maxtok * 2, 65536))
+            if "thinkingConfig" in g:
+                g["thinkingConfig"] = {"thinkingLevel": "low"}
+            body["generationConfig"] = g
+            r2 = self.session.post(url, json=body, timeout=self.cfg["timeout_seconds"] + (30 if media else 0),
+                                   headers={"x-goog-api-key": key})
+            if r2.status_code < 400:
+                data = r2.json()
+                usd += self._cost(data, model, images)
+                cand = (data.get("candidates") or [{}])[0]
+        if not cand.get("content"):
+            raise RuntimeError("üres válasz (" + str(cand.get("finishReason") or data.get("promptFeedback") or "?")[:120] + ")")
+        return self._text(cand), usd
+
+    @staticmethod
+    def _text(cand: dict) -> str:
+        return "".join(p.get("text", "") for p in (cand.get("content") or {}).get("parts", []) if not p.get("thought"))
+
+    def _cost(self, data: dict, model: str, images: list) -> float:
         u = data.get("usageMetadata") or {}
         tin = float(u.get("promptTokenCount") or 600 * len(images) + 800)
         tout = float(u.get("candidatesTokenCount") or 300) + float(u.get("thoughtsTokenCount") or 0)
         pin, pout = self.price(model)
         usd = tin / 1e6 * pin + tout / 1e6 * pout
         self.usd.add(usd)
-        return text, usd
+        return usd
 
     # ------------------------------------------------------------- belépési pont
     def describe(self, inc, zones, images: list[np.ndarray]) -> dict:

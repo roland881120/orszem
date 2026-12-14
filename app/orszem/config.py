@@ -142,6 +142,7 @@ DEFAULTS: dict[str, Any] = {
         "redact_faces": False,            # arcok kitakarása a felhőbe küldött képeken/klipen (admin: MI-szolgáltatás)
         "redact_plates": False,
         "timeout_seconds": 90,
+        "max_output_tokens": 8192,        # a válasz + a „gondolkodás” együttes kerete; kevés → csonka JSON
         "extra_body": {"chat_template_kwargs": {"enable_thinking": False}},
         "min_priority": 1,
     },

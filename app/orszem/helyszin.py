@@ -79,13 +79,9 @@ def parse_scene(text: str) -> dict | None:
     """Az MI válaszából érvényes, normalizált (0..1) zónalista; hibás elemek kimaradnak."""
     if not text:
         return None
-    t = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M).strip()
-    m = re.search(r"\{.*\}", t, re.S)
-    if not m:
-        return None
-    try:
-        d = json.loads(m.group(0))
-    except json.JSONDecodeError:
+    from .describe import repair_json
+    d = repair_json(text)
+    if not d:
         return None
     zones, seen = [], {}
     for a in d.get("teruletek") or []:

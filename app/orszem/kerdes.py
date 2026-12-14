@@ -82,7 +82,10 @@ def answer(describer, store, q: str, habits=None, now: dt.datetime | None = None
     t0 = time.time()
     try:
         out, _ = describer._gemini(facts, [], system or QA_SYSTEM)
-        d = json.loads(re.search(r"\{.*\}", out, re.S).group(0))
+        from .describe import repair_json
+        d = repair_json(out)
+        if not d:
+            raise ValueError("értelmezhetetlen válasz: " + out[:80])
     except Exception as exc:
         log.warning("Kérdés megválaszolása sikertelen: %s", exc)
         return None

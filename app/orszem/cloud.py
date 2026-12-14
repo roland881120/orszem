@@ -357,13 +357,9 @@ def build_facts(s: Session, zones: ZoneSet, names: list[str], night: bool, conte
 def parse_result(text: str) -> dict | None:
     if not text:
         return None
-    t = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M).strip()
-    m = re.search(r"\{.*\}", t, re.S)
-    if not m:
-        return None
-    try:
-        d = json.loads(m.group(0))
-    except json.JSONDecodeError:
+    from .describe import repair_json
+    d = repair_json(text)
+    if not d:
         return None
     cat = str(d.get("kategoria", "")).strip().lower()
     cat = {"személy": "szemely", "ismerős": "ismeros", "füst": "fust", "tűz": "tuz", "erőszak": "eroszak",
@@ -380,7 +376,8 @@ def parse_result(text: str) -> dict | None:
         prio, notify = 0, False
     return {"cat": cat, "priority": prio, "notify": notify,
             "title": str(d.get("cim") or CATEGORIES[cat][0])[:80],
-            "text": str(d.get("leiras") or "").strip()[:900],
+            "text": (str(d.get("leiras") or "").strip()[:900]
+                     or ("Az MI válasza félbeszakadt; a besorolás megvan, a részletes leírás hiányzik." if d.get("_csonka") else "")),
             "reason": str(d.get("indok") or "").strip()[:300],
             "tag": str(d.get("cimke") or "").strip()[:40],
             "look": str(d.get("megjelenes") or "").strip()[:80],

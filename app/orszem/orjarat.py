@@ -45,12 +45,9 @@ Válasz KIZÁRÓLAG ez a JSON (magyarul):
 def parse_watch(text: str) -> dict | None:
     if not text:
         return None
-    m = re.search(r"\{.*\}", text, re.S)
-    if not m:
-        return None
-    try:
-        d = json.loads(m.group(0))
-    except json.JSONDecodeError:
+    from .describe import repair_json
+    d = repair_json(text)
+    if not d:
         return None
     norm = lambda v, ok: v if v in ok else "nem_lathato"   # noqa: E731
     k = str(d.get("kutya", "")).strip().lower().replace("á", "a").replace("ó", "o").replace(" ", "_")
