@@ -23,6 +23,9 @@ _CODECS = ("libx264", "h264", "mpeg4")
 _codec_ok: str | None = None
 
 
+LAST_ERROR = ""
+
+
 def _pick_codec() -> str | None:
     global _codec_ok
     if _codec_ok is not None:
@@ -43,11 +46,15 @@ def encode_clip(frames: list[tuple[float, bytes]], max_seconds: float = 30.0, fp
                 redact=None, max_side: int = 640) -> tuple[bytes, float] | None:
     """JPEG-képsorból MP4. Hosszabb eseménynél egyenletesen ritkít (a lejátszási fps ehhez igazodik).
     Visszaad: (mp4 bájtok, tényleges fps) vagy None."""
+    global LAST_ERROR
+    LAST_ERROR = ""
     if len(frames) < 3:
+        LAST_ERROR = f"kevés képkocka ({len(frames)})"
         return None
     codec = _pick_codec()
     if codec is None:
         log.warning("Nincs videókódoló – klip nélkül, csak állóképekkel")
+        LAST_ERROR = "nincs videókódoló a képben"
         return None
     import av
     frames = sorted(frames, key=lambda f: f[0])
@@ -75,6 +82,7 @@ def encode_clip(frames: list[tuple[float, bytes]], max_seconds: float = 30.0, fp
                 log.debug("klip-kitakarás hiba: %s", exc)
         imgs.append(img)
     if len(imgs) < 3:
+        LAST_ERROR = "a képkockák nem dekódolhatók"
         return None
     h, w = imgs[0].shape[:2]
     buf = io.BytesIO()
@@ -100,6 +108,7 @@ def encode_clip(frames: list[tuple[float, bytes]], max_seconds: float = 30.0, fp
                 oc.mux(pkt)
     except Exception as exc:
         log.warning("Klipkészítés sikertelen (%s): %s", codec, exc)
+        LAST_ERROR = f"kódolási hiba ({codec}): {str(exc)[:120]}"
         return None
     return buf.getvalue(), float(out_fps)
 

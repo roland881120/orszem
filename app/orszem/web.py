@@ -316,6 +316,8 @@ class WebServer:
         md = meta.get("media") or {}
         if md.get("klip_mp"):
             ai_bits.append(f"klip {md['klip_mp']:.0f} mp")
+        elif md.get("klip_nincs"):
+            ai_bits.append("klip nélkül: " + html.escape(str(md["klip_nincs"])))
         if md.get("hang_mp"):
             ai_bits.append(f"hang {md['hang_mp']:.0f} mp")
         if meta.get("szokas") and meta["szokas"] not in ("tanul",):

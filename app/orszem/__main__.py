@@ -410,7 +410,12 @@ class App:
         if self.cfg["llm"]["provider"] != "gemini":
             return out, info
         end = until or s.end or s.last_motion
-        if cc.get("video", True) and len(s.clip) >= 3:
+        if not cc.get("video", True):
+            info["klip_nincs"] = "a videó küldése ki van kapcsolva"
+        elif len(s.clip) < 3:
+            info["klip_nincs"] = f"kevés klip-képkocka ({len(s.clip)})"
+        else:
+            from . import clip as _clipmod
             res = encode_clip(list(s.clip), float(cc.get("clip_max_seconds", 30)), float(cc.get("clip_fps", 2.0)),
                               redact=lambda im: self.describer.redact_faces(cam.zones.apply_privacy_mask(im)))
             if res is not None:
@@ -422,6 +427,8 @@ class App:
                 info["klip_mp"] = round(end - t0, 1)
                 info["klip_kb"] = round(len(data) / 1024)
                 info["_clip_bytes"] = data
+            else:
+                info["klip_nincs"] = _clipmod.LAST_ERROR or "ismeretlen ok"
         if cc.get("audio", True) and cam.audio_ring is not None:
             t0 = (s.clip[0][0] if s.clip else s.start) - 0.5
             w = cam.audio_ring.wav(t0, end + 1, float(cc.get("clip_max_seconds", 30)))
@@ -465,7 +472,7 @@ class App:
         """Volt-e mozgás a saját területen is (nem csak a kerítés előtti sávban)."""
         return "own_motion" in s.flags
 
-    def _static_match(self, cam_id: str, g: str, box, ts: float) -> bool:
+    def _static_match(self, cam_id: str, g: str, box, ts: float, hit: list | None = None) -> bool:
         """Álló tárgy-memória (csak járműre): ha ugyanott legalább 20 perce többször látszott, nem számít
         „járműnek a telken” – így a parkoló autó vagy a talicska nem enged át minden árnyékot az előszűrésen."""
         if g != "vehicle":
@@ -484,7 +491,10 @@ class App:
         if best is not None and iou(best["box"], box) >= 0.6:
             best["last"] = ts
             best["n"] += 1
-            return best["n"] >= 3 and ts - best["first"] >= float(sc.get("static_minutes", 20)) * 60
+            ok = best["n"] >= 3 and ts - best["first"] >= float(sc.get("static_minutes", 20)) * 60
+            if ok and hit is not None:
+                hit.append(best)
+            return ok
         lst.append({"box": tuple(box), "first": ts, "last": ts, "n": 1})
         return False
 
@@ -497,11 +507,15 @@ class App:
             return {"?"}
         groups = {"person": "person", "car": "vehicle", "truck": "vehicle", "bus": "vehicle",
                   "motorcycle": "vehicle", "bicycle": "vehicle", "dog": "animal", "cat": "animal"}
+        seen: dict[int, tuple] = {}                # álló jármű → (bejegyzés, mely képeken látszott)
+        self._moved_lines = getattr(self, "_moved_lines", {})
+        self._moved_lines[cam.id] = []
         for i, img in enumerate(imgs):
             for d in self.detector.detect(img):
                 g = groups.get(d.label)
                 if not g:
                     continue
+                hit: list = []
                 inside = True
                 if cam.zones.zones:
                     ax, ay = anchor_point(d.label, d.box)
@@ -509,11 +523,27 @@ class App:
                            if cam.zones.by_name(z) and (cam.zones.by_name(z).own or (
                                perimeter and g == "person" and cam.zones.by_name(z).role == "perimeter"))]
                     inside = bool(own)
-                static = inside and self._static_match(cam.id, g, d.box, ts or time.time())
+                static = inside and self._static_match(cam.id, g, d.box, ts or time.time(), hit)
+                for e in hit:
+                    seen.setdefault(id(e), (e, set()))[1].add(i)
                 if collect is not None:
                     collect.append((i, g, float(d.score), tuple(d.box), inside and not static))
                 if inside and not static:
                     out.add(g)
+        # a régóta ugyanott álló jármű az esemény közben eltűnt a helyéről → elhajtott/elmozdult (saját terület!)
+        last = len(imgs) - 1
+        for e, idx in seen.values():
+            if last >= 1 and last not in idx and min(idx) < last:
+                x = (e["box"][0] + e["box"][2]) / 2
+                pos = "bal oldalt" if x < 0.35 else ("jobb oldalt" if x > 0.65 else "középen")
+                self._moved_lines[cam.id].append(
+                    f"Helyi megfigyelés: a kép {pos} régóta ugyanott álló jármű az esemény közben elhagyta a helyét "
+                    f"(az {min(idx) + 1}. képen még ott van, az utolsón már nem) – valószínűleg kiállt vagy elhajtott a "
+                    f"saját területről. Ezt a képek/klip alapján ellenőrizd, és ha így van, írd le (pl. színe, merre ment).")
+                lst = self._statics.get(cam.id, [])
+                if e in lst:
+                    lst.remove(e)                  # újra kell tanulni, ha visszaáll
+                out.add("vehicle")
         return out
 
     @staticmethod
@@ -605,7 +635,8 @@ class App:
                  "reason": "helyi előszűrés – nem ment felhőbe", "source": "local"}
         if r is None:
             media, minfo = self._media(cam, s)
-            r = self.cloud.analyze(s, imgs, names, night, cam.zones, self._cloud_extra(cam, s) + face_lines,
+            moved = getattr(self, "_moved_lines", {}).get(cam.id, [])
+            r = self.cloud.analyze(s, imgs, names, night, cam.zones, self._cloud_extra(cam, s) + face_lines + moved,
                                    media=media, stamps=stamps)
             if r is not None:
                 r["source"] = "ai"

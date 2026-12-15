@@ -221,3 +221,31 @@ def test_static_vehicle_stops_passing_prefilter_but_person_never():
     assert app._objects(cam, [cam.last_frame], ts=t + 41 * 60) == {"vehicle"}
     det.out = [D("person", (0.70, 0.60, 0.80, 0.75))]                                # személy: soha nem „álló”
     assert all(app._objects(cam, [cam.last_frame], ts=t + m * 60) == {"person"} for m in (50, 60, 80, 120))
+
+
+def test_parked_vehicle_leaving_is_reported():
+    app, cam, sent = _app()
+
+    class D:
+        def __init__(self, label, box):
+            self.label, self.box, self.score = label, box, 0.6
+
+    class Det:
+        name = "teszt"
+
+        def __init__(self):
+            self.seq = None
+            self.out = [D("car", (0.70, 0.60, 0.80, 0.75))]
+
+        def detect(self, img):
+            return list(self.seq.pop(0) if self.seq else self.out)
+    det = Det()
+    app.detector = det
+    t = time.time()
+    for m in (0, 10, 25):
+        app._objects(cam, [cam.last_frame], ts=t + m * 60)
+    det.seq = [[D("car", (0.70, 0.60, 0.80, 0.75))], [D("car", (0.55, 0.50, 0.68, 0.66))], []]
+    objs = app._objects(cam, [cam.last_frame] * 3, ts=t + 30 * 60)
+    assert "vehicle" in objs
+    lines = app._moved_lines[cam.id]
+    assert lines and "elhagyta a helyét" in lines[0] and "jobb oldalt" in lines[0]
