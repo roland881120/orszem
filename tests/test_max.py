@@ -165,7 +165,7 @@ def _finalize(app, s, result):
 
 def test_recurring_stranger_alert_and_day_context():
     tmp = tempfile.mkdtemp()
-    cfg, p = _cfg(tmp, cloud={"recurrence_alert": 3})
+    cfg, p = _cfg(tmp, cloud={"recurrence_alert": 3, "recurrence_look": True})
     app = M.App(cfg, p)
     now = time.time()
     base = {"cat": "semmi", "priority": 0, "notify": False, "title": "Elhaladó", "text": "Valaki elsétált.",

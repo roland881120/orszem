@@ -1,6 +1,7 @@
 """E-mail értesítés (SMTP, pl. Gmail alkalmazásjelszóval): szöveg + beágyazott képek + mellékletek."""
 from __future__ import annotations
 
+from . import __version__
 import collections
 import datetime as dt
 import html
@@ -139,7 +140,7 @@ class Mailer:
  · Prioritás: <span style="color:{color}">{PRIO_HU.get(ev['priority'])}</span></p></div>
 <p style="font-size:16px;line-height:1.45">{html.escape(ev['description'])}</p>{extra}
 {imgs_html}
-<p style="color:#888;font-size:12px">Gemini Guard · {'MI-elemzés' if ev.get('llm') else 'helyi elemzés'}</p>
+<p style="color:#888;font-size:12px">Gemini Guard v{__version__} · {'MI-elemzés' if ev.get('llm') else 'helyi elemzés'}</p>
 </body></html>"""
         inline = [(f"elonezet_{i + 1}.jpg", b) for i, b in enumerate(inline_jpegs[:n])]
         stamp = start.strftime("%Y%m%d_%H%M")

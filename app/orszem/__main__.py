@@ -693,7 +693,7 @@ class App:
             # az utcán elhaladót csak az arca alapján lehet „visszatérőnek” nevezni
             # (az MI a járókelőt sokszor „szemely”-nek sorolja, ezért nem a kategóriára, hanem a viselkedésre építünk)
             loiter = getattr(s, "perimeter_seconds", 0) >= float(cc.get("perimeter_dwell", 12))
-            look_ok = bool(cc.get("recurrence_look", True)) and (loiter or r["cat"] == "gyanus")
+            look_ok = bool(cc.get("recurrence_look", False)) and (loiter or r["cat"] == "gyanus")
             if not look_ok:
                 rec = 0
             if lim and max(rec, face_rec) >= lim and not hazard and prio < 2 and h_adj >= 0:
