@@ -133,7 +133,7 @@ class Mailer:
             extra += f'<p><a href="{html.escape(web_url)}/event/{ev["id"]}">Esemény megnyitása az eseménynaplóban</a></p>'
         body = f"""<html><body style="font-family:-apple-system,Segoe UI,Arial,sans-serif;max-width:680px;color:#1B2545">
 <div style="background:#141C33;color:#E7EBF6;border-radius:12px 12px 0 0;padding:10px 14px;font-weight:700;font-size:14px">
-<span style="color:#9DC1FF">&#10022;</span><span style="color:#F3B562">&#10022;</span>&nbsp; Gemini Guard</div>
+<span style="color:#9DC1FF">&#10022;</span><span style="color:#F3B562">&#10022;</span>&nbsp; Gemini Guard <span style="font-weight:400;opacity:.6;font-size:12px">v{__version__}</span></div>
 <div style="border-left:5px solid {color};padding:6px 12px;margin-top:10px">
 <h2 style="margin:4px 0">{html.escape(ev['title'])}</h2>
 <p style="color:#555;margin:2px 0">Időpont: <b>{start:%Y.%m.%d. %H:%M}</b> · Kamera: {html.escape(ev['camera'])}
