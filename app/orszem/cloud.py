@@ -333,12 +333,18 @@ def build_facts(s: Session, zones: ZoneSet, names: list[str], night: bool, conte
     lines = [f"Kamera: {s.camera}",
              f"Időpont: {dt.datetime.fromtimestamp(s.start):%Y-%m-%d %H:%M:%S} – "
              f"{dt.datetime.fromtimestamp(s.end or s.start):%H:%M:%S}" + (" (éjszaka)" if night else "")]
+    lines.append("Térbeli szabály: „a kerítés” mindig a SAJÁT telek kerítése – a kamerához legközelebbi kerítés, "
+                 "a telek határa. Az út túloldalán lévő járda, kerítés, korlát, kapu vagy épület NEM a miénk: ami ott "
+                 "történik (ott álló, létrázó, dolgozó, sétáló ember), az utcai esemény, legfeljebb 0-s prioritás, és "
+                 "ne írd róla, hogy „a kerítésnél” vagy „a kerítés előtt” volt. Ha bizonytalan vagy, melyik oldalon "
+                 "van, írd: „az utcán”.")
     own = [z.title for z in zones.zones if z.own]
     if own:
         lines.append("A saját terület részei a képen: " + ", ".join(own) + ". Ami ezeken kívül van, az nem a telek.")
     if "kerites_elott" in s.flags:
         lines.append(f"FIGYELEM: valaki kb. {max(12, int(s.perimeter_seconds))} másodperce mozog/áll a kerítés előtti "
-                     "sávban. Döntsd el: csak elhalad/mással foglalkozik, vagy a telket figyeli, kaput próbálgatja.")
+                     "sávban (helyi mozgásérzékelés – ellenőrizd a képen, hogy tényleg a SAJÁT kerítésnél van-e, "
+                     "nem az út túloldalán). Ha igen, döntsd el: csak elhalad/mással foglalkozik, vagy a telket figyeli, kaput próbálgatja.")
     if "kerites_felol" in s.flags:
         lines.append("FIGYELEM: a telken észlelt mozgás közvetlenül a kerítés előtti sávból indult. Nézd meg, "
                      "a kapun jött-e be szabályosan, vagy átmászott a kerítésen.")
