@@ -293,6 +293,7 @@ def test_perimeter_only_vehicle_does_not_call_ai():
     calls = []
     app.cloud.analyze = lambda *a, **k: calls.append(1)
     app.mailer.send = lambda msg, retries=3: True
+    app._person_closeups = lambda *a, **k: []        # az előszűrést a teszt maga állítja
     now = time.time()
     img = np.full((360, 640, 3), 120, np.uint8)
     # csak a sávban volt mozgás, ott egy autó áll (nem személy) → helyben lezárva

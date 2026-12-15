@@ -148,6 +148,7 @@ def test_fallback_is_quiet_unless_unknown_person():
     app, cam, sent = _app()
     app.cloud.analyze = lambda *a, **k: None          # MI nem elérhető
     app._objects = lambda c, imgs, **k: {"vehicle"}
+    app._person_closeups = lambda *a, **k: []        # az előszűrést a teszt maga állítja
     now = time.time()
     s = C.Session(id="fb", camera="Udvar", camera_id="k1", start=now, last_motion=now, end=now + 5)
     s.frames = [(now, cam.last_frame, None, 0.2)]

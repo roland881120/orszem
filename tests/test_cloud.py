@@ -69,6 +69,7 @@ def test_cloud_finalize_decisions(monkeypatch):
     cfg, p = _cfg(tmp)
     app = M.App(cfg, p)
     assert app.cloud_mode
+    app._person_closeups = lambda *a, **k: []        # az előszűrést a teszt maga állítja
     sent = []
     app.mailer.send = lambda msg, retries=3: sent.append(str(msg["Subject"])) or True
     cam = app.cameras[0]

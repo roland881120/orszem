@@ -509,6 +509,47 @@ class App:
         lst.append({"box": tuple(box), "first": ts, "last": ts, "n": 1})
         return False
 
+    def _person_closeups(self, cam: Camera, s, perimeter: bool = False, k: int = 2) -> list:
+        """Személy-nagyítások (HD kivágás) az esemény kulcsképeiből: [(kép, ts)], legfeljebb k darab."""
+        if self.detector is None:
+            return []
+        found = []
+        for ts, sd, hd, _ in s.frames:
+            img = hd if hd is not None else sd
+            for d in self._detect_tiled(img):
+                if d.label != "person":
+                    continue
+                if cam.zones.zones:
+                    ax, ay = anchor_point(d.label, d.box)
+                    if not any(cam.zones.by_name(z) and (cam.zones.by_name(z).own or (
+                            perimeter and cam.zones.by_name(z).role == "perimeter"))
+                               for z in cam.zones.zones_at(ax, ay, d.label)):
+                        continue
+                found.append((d.score * ((d.box[2] - d.box[0]) * (d.box[3] - d.box[1])) ** 0.5, ts, img, d.box))
+        if not found:
+            return []
+        found.sort(key=lambda x: -x[0])
+        out, used = [], []
+        for _, ts, img, b in found:
+            if any(abs(ts - u) < 2.0 for u in used):
+                continue                              # időben szórt nagyítások
+            h, w = img.shape[:2]
+            cx, cy = (b[0] + b[2]) / 2 * w, (b[1] + b[3]) / 2 * h
+            side = max((b[2] - b[0]) * w, (b[3] - b[1]) * h) * 2.4
+            side = max(side, 160)
+            x0, y0 = int(max(0, cx - side / 2)), int(max(0, cy - side / 2))
+            x1, y1 = int(min(w, cx + side / 2)), int(min(h, cy + side / 2))
+            crop = cam.zones.apply_privacy_mask(img)[y0:y1, x0:x1]
+            if crop.size == 0:
+                continue
+            sc = 640.0 / max(crop.shape[:2])
+            crop = cv2.resize(crop, (int(crop.shape[1] * sc), int(crop.shape[0] * sc)), interpolation=cv2.INTER_CUBIC)
+            out.append((crop, ts))
+            used.append(ts)
+            if len(out) >= k:
+                break
+        return out
+
     def _detect_tiled(self, img) -> list:
         """Egész kép + 2×2 átfedő csempe: a távoli, kicsi alakot (kapunál álló ember) is megtalálja,
         amit a lekicsinyített egész képen a detektor nem lát."""
@@ -635,6 +676,11 @@ class App:
         dets: list = []
         objs = (self._objects(cam, imgs, perimeter="kerites_elott" in s.flags, collect=dets, ts=s.start)
                 if cc.get("prefilter", True) else {"?"})
+        # az esemény összes éles kulcsképén embert keresünk: aki a kiválasztott 3–4 képen nem (vagy csak apró) látszik,
+        # arról nagyított kivágás megy az MI-nek, és az előszűrés sem dobja el
+        closeups = self._person_closeups(cam, s, "kerites_elott" in s.flags) if cc.get("closeups", True) else []
+        if closeups and isinstance(objs, set):
+            objs.add("person")
         groups = self._faces(cam, s, imgs, stamps, person=bool(objs & {"person", "?"}))
         names = [g["name"] for g in groups if g["name"]]
         face_lines, face_meta, face_rec = [], [], 0
@@ -667,8 +713,12 @@ class App:
         if r is None:
             media, minfo = self._media(cam, s)
             moved = getattr(self, "_moved_lines", {}).get(cam.id, [])
-            r = self.cloud.analyze(s, imgs, names, night, cam.zones, self._cloud_extra(cam, s) + face_lines + moved,
-                                   media=media, stamps=stamps)
+            cl_lines = ([f"Az utolsó {len(closeups)} kép NAGYÍTÁS: a helyi detektor ezeken a pillanatokon személyt "
+                         "talált, aki a teljes képen kicsi. Ezek alapján döntsd el, ki ő és mit csinál (pl. a kapun jön "
+                         "be vagy megy ki, a telken sétál, vagy csak az utcán halad el)."] if closeups else [])
+            r = self.cloud.analyze(s, imgs + [c for c, _ in closeups], names, night, cam.zones,
+                                   self._cloud_extra(cam, s) + face_lines + moved + cl_lines,
+                                   media=media, stamps=stamps + [t for _, t in closeups])
             if r is not None:
                 r["source"] = "ai"
                 r["ai_raw"] = {"cat": r["cat"], "priority": r["priority"], "notify": r["notify"]}

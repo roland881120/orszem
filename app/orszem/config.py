@@ -232,7 +232,8 @@ DEFAULTS: dict[str, Any] = {
         "max_calls_per_day": 400,
         "prefilter": True,                # helyi előszűrés: objektum és nagy mozgás nélkül nem hív MI-t
         "prefilter_min_area": 0.03,
-        "prefilter_tiles": True,          # előszűrés csempézve is (távoli, kicsi alak a kapunál)
+        "prefilter_tiles": True,
+        "closeups": True,                 # a kicsi, távoli emberről nagyított kivágás is megy az MI-nek          # előszűrés csempézve is (távoli, kicsi alak a kapunál)
         "fallback_notify": True,          # ha az MI nem elérhető: éjjel személynél értesít
         "perimeter": True,                # kerítés előtti sáv figyelése (ácsorgás, benézés)
         "perimeter_dwell_seconds": 12,    # a kerítés előtti sávban ennyi ideig tartó mozgás = ácsorgás
