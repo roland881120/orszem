@@ -367,3 +367,23 @@ def test_gate_arrival_always_mails():
     s.id = "x2"
     sent, _ = _finalize(app, s, dict(base, gate=""))
     assert not sent
+
+
+def test_tiled_detection_finds_small_far_person():
+    import numpy as np
+    from orszem.detector import Detection
+    tmp = tempfile.mkdtemp()
+    cfg, p = _cfg(tmp)
+    app = M.App(cfg, p)
+
+    class Det:
+        name = "teszt"
+
+        def detect(self, img):
+            h, w = img.shape[:2]
+            # csak a csempén „látja” (a teljes 2560 széles képen nem)
+            return [] if w > 2000 else [Detection("person", 0.7, (0.80, 0.10, 0.86, 0.30))]
+    app.detector = Det()
+    dets = app._detect_tiled(np.zeros((1440, 2560, 3), np.uint8))
+    assert dets and all(d.label == "person" for d in dets)
+    assert all(0 <= d.box[0] < d.box[2] <= 1 for d in dets)

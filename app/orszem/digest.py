@@ -124,6 +124,13 @@ def build_shift_report(store, describer, since: dt.datetime, until: dt.datetime,
         if why:
             line += " · klip nélkül: " + "; ".join(f"{k} ({n}×)" for k, n in why.most_common(3))
         parts += ["", line]
+    cl = [e for e in events if isinstance(e.get("meta"), dict) and e["meta"].get("cloud")]
+    if cl:
+        loc = sum(1 for e in cl if e["meta"].get("forras") == "local")
+        fb = sum(1 for e in cl if e["meta"].get("forras") == "fallback")
+        gate = sum(1 for e in cl if e["meta"].get("kapu"))
+        parts.append(f"RENDSZER: {len(cl)} mozgásból {loc} a helyi előszűrésen akadt fenn (nem ment MI-hez), "
+                     f"{fb} MI-hiba miatt tartalék; kapus be/kilépés: {gate}")
     body = "\n".join(parts)
 
     summary = None

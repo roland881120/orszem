@@ -102,6 +102,14 @@ def resolve_mode(cfg: dict) -> bool:
     return False
 
 
+
+def _iou(a, b) -> float:
+    ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+    iy = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    inter = ix * iy
+    ua = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return inter / ua if ua > 0 else 0.0
+
 class Camera:
     """Egy kamera teljes futási környezete: folyamok, zónák, eseménymotor, saját szál."""
 
@@ -501,6 +509,25 @@ class App:
         lst.append({"box": tuple(box), "first": ts, "last": ts, "n": 1})
         return False
 
+    def _detect_tiled(self, img) -> list:
+        """Egész kép + 2×2 átfedő csempe: a távoli, kicsi alakot (kapunál álló ember) is megtalálja,
+        amit a lekicsinyített egész képen a detektor nem lát."""
+        from .detector import Detection
+        dets = list(self.detector.detect(img))
+        h, w = img.shape[:2]
+        if max(h, w) < 900:                           # kis képnél nincs értelme
+            return dets
+        tw, th = 0.58, 0.58
+        for x0 in (0.0, 1 - tw):
+            for y0 in (0.0, 1 - th):
+                crop = img[int(y0 * h):int((y0 + th) * h), int(x0 * w):int((x0 + tw) * w)]
+                for d in self.detector.detect(crop):
+                    b = (x0 + d.box[0] * tw, y0 + d.box[1] * th, x0 + d.box[2] * tw, y0 + d.box[3] * th)
+                    if any(e.label == d.label and _iou(e.box, b) > 0.4 for e in dets):
+                        continue
+                    dets.append(Detection(d.label, d.score, b))
+        return dets
+
     def _objects(self, cam: Camera, imgs: list, perimeter: bool = False, collect: list | None = None,
                  ts: float | None = None) -> set:
         """Helyi előszűrés: van-e ember/jármű/állat a saját területen (néhány képen, olcsó).
@@ -513,8 +540,9 @@ class App:
         seen: dict[int, tuple] = {}                # álló jármű → (bejegyzés, mely képeken látszott)
         self._moved_lines = getattr(self, "_moved_lines", {})
         self._moved_lines[cam.id] = []
+        tiled = bool(self.cfg["cloud"].get("prefilter_tiles", True))
         for i, img in enumerate(imgs):
-            for d in self.detector.detect(img):
+            for d in (self._detect_tiled(img) if tiled else self.detector.detect(img)):
                 g = groups.get(d.label)
                 if not g:
                     continue
@@ -761,7 +789,8 @@ class App:
                        "arc_vizsgalat": {"talalat": len(groups), "kep": getattr(self, "_face_scan", (0, 0))[0],
                                          "hd": getattr(self, "_face_scan", (0, 0))[1]},
                        "modell": r.get("model", ""), "elso": r.get("first"), "media": r.get("media") or {},
-                       "arnyek": r.get("shadow"), "mi": r.get("ai_raw"),
+                       "arnyek": r.get("shadow"), "mi": r.get("ai_raw"), "forras": r.get("source", ""),
+                       "kapu": r.get("gate", ""),
                        "koltseg_usd": round(float(r.get("cost") or 0), 5)}}
         with open(os.path.join(folder, "esemeny.json"), "w", encoding="utf-8") as fh:
             json.dump({k: v for k, v in ev.items() if k != "show_camera"}, fh, ensure_ascii=False, indent=1, default=str)

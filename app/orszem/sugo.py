@@ -61,6 +61,7 @@ HELP = {
             "image_max_side": "elküldött kép hosszabb oldala (pixel)", "redact_plates": "rendszámok kitakarása a felhő előtt",
             "timeout_seconds": "MI-hívás időkorlátja (mp)",
             "notify_gate": "Érkezés/távozás a kapun: mindig küld levelet (alacsony prioritásnál is), pl. ha a gyerekek hazaértek. Kikapcsolva csak a fontos eseményekről jön levél.",
+            "prefilter_tiles": "A helyi előszűrés a képet 4 részre bontva is átnézi, így a távoli, kicsi alakot (pl. a kapunál) is megtalálja. Kicsit több processzoridő.",
             "startup_mail": "Frissítés vagy újraindulás után rövid levél a verzióval és az állapottal (ugyanarról a verzióról legfeljebb 6 óránként).",
             "recurrence_look": "Alapból kikapcsolva. Bekapcsolva: visszatérő idegen ruházat alapján is (de csak ha a kerítésnél ácsorgott vagy az MI gyanúsnak látta – járókelőre soha). Kikapcsolva csak az arc számít.",
             "max_output_tokens": "A válasz és a gondolkodás együttes tokenkerete. Ha kevés, a válasz félbeszakad („értelmezhetetlen válasz”).", "extra_body": "Cloudflare extra paraméterek",
@@ -96,3 +97,10 @@ HELP = {
     "prompts": {"esemeny": "eseményelemzés utasítása", "helyszin": "helyszín-értelmezés utasítása",
                 "kerdes": "kérdezhető napló utasítása", "orjarat": "őrjárat (rendszeres ellenőrzés) utasítása"},
 }
+
+
+# a később felvett kulcsok súgója a saját szakaszába kerüljön
+for _k, _sec in (("recurrence_look", "cloud"), ("prefilter_tiles", "cloud"), ("notify_gate", "email"),
+                 ("startup_mail", "email")):
+    if _k in HELP.get("llm", {}):
+        HELP.setdefault(_sec, {})[_k] = HELP["llm"].pop(_k)
