@@ -1198,6 +1198,42 @@ class App:
         self.mailer.send(self.mailer.simple_message(subject, text))
 
     # ------------------------------------------------------------ futtatás
+    def _startup_mail(self):
+        """Frissítés/újraindulás után: verzió + állapot e-mailben (távolról is látszik, hogy él és mi fut)."""
+        path = os.path.join(self.cfg["data_dir"], "indulas.json")
+        try:
+            with open(path, encoding="utf-8") as fh:
+                prev = json.load(fh)
+        except Exception:
+            prev = {}
+        changed = prev.get("version") != __version__
+        if not changed and time.time() - float(prev.get("ts", 0)) < 6 * 3600:
+            return
+        if self.stop_evt.wait(75):                    # a kamerák kapcsolódjanak fel
+            return
+        lines = [("Frissítve: v" + str(prev.get("version")) + " → v" + __version__) if changed and prev.get("version")
+                 else f"Újraindult (v{__version__})", ""]
+        for c in self.cameras:
+            st = c.status()
+            lines.append(f"Kamera „{c.name}”: {'rendben' if st.get('ok') else 'NINCS KÉP'}")
+        try:
+            why = self.cloud.why_unavailable() if self.cloud_mode and self.cloud else ""
+        except Exception:
+            why = ""
+        if self.cloud_mode:
+            lines.append("MI-elemzés: " + ("rendben" if not why else why))
+        try:
+            import resource
+            mb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
+            lines.append(f"Memória (csúcs): {mb:.0f} MB")
+        except Exception:
+            pass
+        text = "\n".join(lines)
+        ok = self.mailer.send(self.mailer.simple_message(f"Fut – v{__version__}", text))
+        if ok:
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump({"version": __version__, "ts": time.time()}, fh)
+
     def run(self) -> int:
         if self.web:
             self.web.start()
@@ -1220,6 +1256,8 @@ class App:
                    "indítsd újra a szolgáltatást az admin felületen.")
             self.store.log_system("WARN", msg)
             self.pool.submit(self._safe, lambda: self.mailer.send(self.mailer.simple_message("Takarékos indulás", msg)))
+        if self.cfg["email"].get("startup_mail", True):
+            threading.Thread(target=self._safe, args=(self._startup_mail,), name="indulas", daemon=True).start()
         while not self.stop_evt.wait(10):
             try:
                 self.housekeeping()

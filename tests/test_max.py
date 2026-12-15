@@ -339,3 +339,15 @@ def test_passing_dark_coats_are_not_recurring_strangers():
         assert not sent
     ev = app.store.get("p4")
     assert "Visszatérő" not in ev["title"]
+
+
+def test_startup_mail_once_per_version():
+    tmp = tempfile.mkdtemp()
+    cfg, p = _cfg(tmp)
+    app = M.App(cfg, p)
+    app.stop_evt.wait = lambda t=None: False
+    sent = []
+    app.mailer.send = lambda msg, retries=3: sent.append(msg["Subject"]) or True
+    app._startup_mail()
+    app._startup_mail()                       # ugyanaz a verzió 6 órán belül: nem küld újra
+    assert len(sent) == 1 and M.__version__ in sent[0]
