@@ -442,7 +442,10 @@ class App:
         """Arcok az állóképeken és (ha kérve és személy látszik) a klip képkockáin – helyben."""
         if self.faces is None:
             return []
-        pics = list(zip(imgs, stamps))
+        # az összes megőrzött éles (2K) kulcskép – nem csak az MI-nek kiválasztott 3–4
+        pics = [(cam.zones.apply_privacy_mask(hd if hd is not None else sd), ts) for ts, sd, hd, _ in s.frames] \
+            or list(zip(imgs, stamps))
+        self._face_scan = (len(pics), sum(1 for f in s.frames if f[2] is not None))
         if self.cfg["faces"].get("scan_clip", True) and s.clip and person:
             for ts, j in s.clip:
                 im = cv2.imdecode(np.frombuffer(j, np.uint8), cv2.IMREAD_COLOR)
@@ -743,6 +746,8 @@ class App:
                        "tag": r.get("tag", ""), "look": r.get("look", ""), "szokas": h_state, "szokas_irany": h_adj,
                        "kerites": sorted(s.flags & {"kerites_elott", "kerites_felol"}), "ismetles": rec,
                        "arcok": face_meta,
+                       "arc_vizsgalat": {"talalat": len(groups), "kep": getattr(self, "_face_scan", (0, 0))[0],
+                                         "hd": getattr(self, "_face_scan", (0, 0))[1]},
                        "modell": r.get("model", ""), "elso": r.get("first"), "media": r.get("media") or {},
                        "arnyek": r.get("shadow"), "mi": r.get("ai_raw"),
                        "koltseg_usd": round(float(r.get("cost") or 0), 5)}}
