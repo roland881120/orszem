@@ -342,6 +342,9 @@ def build_facts(s: Session, zones: ZoneSet, names: list[str], night: bool, conte
                  "mindig írd bele a címbe (pl. „Kapunyitás, a piros autó kiállt”), és ilyenkor ne a „semmi” "
                  "kategóriát add, hanem jarmu_tavozott / jarmu_erkezett / ismeros / szemely – ez a család mozgása, "
                  "a naplóban látszania kell (a prioritás maradhat 0).")
+    lines.append('A JSON-válaszba MINDIG tegyél egy "kapu" mezőt is: "be", ha valaki (ember, autó) a kapun át a '
+                 'telekre jött; "ki", ha a telekről a kapun át kiment; egyébként "nincs". Ha ismeretlen gyerek vagy '
+                 'felnőtt jön be a kapun, azt írd le pontosan (hány fő, felnőtt/gyerek, ruházat).')
     own = [z.title for z in zones.zones if z.own]
     if own:
         lines.append("A saját terület részei a képen: " + ", ".join(own) + ". Ami ezeken kívül van, az nem a telek.")
@@ -391,7 +394,8 @@ def parse_result(text: str) -> dict | None:
             "reason": str(d.get("indok") or "").strip()[:300],
             "tag": str(d.get("cimke") or "").strip()[:40],
             "look": str(d.get("megjelenes") or "").strip()[:80],
-            "box": _box(d.get("kiemeles"))}
+            "box": _box(d.get("kiemeles")),
+            "gate": (lambda g: g if g in ("be", "ki") else "")(str(d.get("kapu") or "").strip().lower())}
 
 
 def _box(k) -> dict | None:

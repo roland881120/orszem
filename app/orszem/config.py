@@ -157,6 +157,7 @@ DEFAULTS: dict[str, Any] = {
         "to_addrs": [],
         "subject_prefix": "Gemini Guard",
         "urgent_gap_seconds": 60,         # 3-as prioritású (életvédelmi) riasztások közti legkisebb szünet azonos kamerán és típusnál
+        "notify_gate": True,              # aki a kapun be- vagy kimegy: mindig levél (családtag is)
         "startup_mail": True,             # frissítés/újraindulás után rövid levél (verzió, kamerák, MI)
         "min_priority": 2,
         "max_attachments": 4,

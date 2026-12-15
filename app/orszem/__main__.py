@@ -769,10 +769,15 @@ class App:
         log.info("[%s] %s (p%d, %s%s) – %s", cam.name, ev["title"], prio, r.get("source"),
                  f", szokás: {h_state}" if h_state else "", ev["description"])
         sent = "interim_sent" in s.flags
-        if (r["notify"] or hazard) and not sent:
+        gate = r.get("gate") if r.get("source") == "ai" and r["cat"] != "semmi" else ""
+        gate_mail = bool(gate) and bool(self.cfg["email"].get("notify_gate", True)) and self.cfg["email"]["enabled"]
+        if (r["notify"] or hazard or gate_mail) and not sent:
             urgent = prio >= 3
-            if self.notify_ok(prio, hazard=hazard or urgent) and self.mailer.allowed(
-                    f"cloud:{cam.id}:{r['cat']}", prio, hazard=hazard, urgent=urgent):
+            ok = self.notify_ok(prio, hazard=hazard or urgent)
+            key = f"cloud:{cam.id}:{r['cat']}"
+            if not ok and gate_mail:
+                ok, key = True, f"kapu:{cam.id}:{gate}"
+            if ok and self.mailer.allowed(key, prio, hazard=hazard, urgent=urgent):
                 msg = self.mailer.event_message(ev, [_resize_jpeg(j) for j in jpgs], jpgs, self.web_url)
                 if self.mailer.send(msg):
                     self.store.mark_notified(s.id)

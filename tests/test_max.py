@@ -351,3 +351,19 @@ def test_startup_mail_once_per_version():
     app._startup_mail()
     app._startup_mail()                       # ugyanaz a verzió 6 órán belül: nem küld újra
     assert len(sent) == 1 and M.__version__ in sent[0]
+
+
+def test_gate_arrival_always_mails():
+    tmp = tempfile.mkdtemp()
+    cfg, p = _cfg(tmp)
+    app = M.App(cfg, p)
+    base = {"cat": "szemely", "priority": 1, "notify": False, "title": "Két gyerek jön be a kapun",
+            "text": "Egy felnőtt és egy gyerek a kapun át bejön.", "reason": "", "tag": "gyerekek", "look": "",
+            "box": None, "gate": "be"}
+    s = _session(10, time.time() - 30)
+    sent, _ = _finalize(app, s, base)
+    assert sent
+    s = _session(10, time.time() - 20)
+    s.id = "x2"
+    sent, _ = _finalize(app, s, dict(base, gate=""))
+    assert not sent
