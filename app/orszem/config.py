@@ -269,7 +269,8 @@ DEFAULTS: dict[str, Any] = {
         "report_hour": 19,
     },
     "search": {"use_llm": True},          # természetes nyelvű keresés: felhős értelmezés, ha a helyi nem elég
-    "digest": {"enabled": True, "time": "20:30", "use_llm": True},
+    "digest": {"enabled": True, "time": "20:30", "use_llm": True,
+               "shifts": ["06:00", "14:00", "22:00"]},   # napszak-jelentések határai (üres → egy napi összefoglaló)
     "storage": {"retention_days": 30, "max_gb": 20, "jpeg_quality": 82},
     "web": {"enabled": True, "port": 8080, "username": "", "password": "", "public_url": ""},
     "resources": {
@@ -325,7 +326,7 @@ OVERLAY_HEADER = ("# Ezt a fájlt a Gemini Guard admin felülete írja. A config
 # az admin felületről állítható szekciók és kulcsok (minden más csak config.yml-ben)
 OVERLAY_ALLOWED = {
     "email": {"to_addrs", "min_priority", "max_per_hour", "cooldown_seconds", "subject_prefix", "enabled"},
-    "digest": {"enabled", "time", "use_llm"},
+    "digest": {"enabled", "time", "use_llm", "shifts"},
     "llm": {"provider", "daily_neuron_budget", "min_priority", "redact_faces", "redact_plates", "gemini_model",
             "max_usd_per_day", "escalate", "escalation_model", "shadow_model", "gemini_media_resolution",
             "gemini_thinking_level"},

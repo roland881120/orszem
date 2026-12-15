@@ -21,7 +21,7 @@ from .audio import AUDIO_HU, AUDIO_SENTENCE, HAZARD_AUDIO, AudioWatcher, build_c
 from .config import camera_config, load_config
 from .describe import Describer
 from .detector import build_detector, npu_info
-from .digest import build_digest
+from .digest import build_digest, build_shift_report, last_boundary
 from .engine import WEAPONS, Engine
 from .arcok import UnknownFaces, scan_faces
 from .clip import AudioRing, draw_box, encode_clip
@@ -1179,7 +1179,13 @@ class App:
                     subj, text = self.habits.report(cam_names={c.id: c.name for c in self.cameras})
                     self.pool.submit(self._safe, lambda: self.mailer.send(self.mailer.simple_message(subj, text)))
         dg = self.cfg["digest"]
-        if dg["enabled"] and self._last_digest_day != today:
+        if dg["enabled"] and dg.get("shifts"):
+            b = last_boundary(dt.datetime.now(), list(dg["shifts"]))
+            if b and b[1] != getattr(self, "_last_shift_end", None):
+                self._last_shift_end = b[1]
+                if dt.datetime.now() - b[1] < dt.timedelta(minutes=30):      # induláskor nem pótol régit
+                    self.pool.submit(self._safe, self._shift_report, b[0], b[1])
+        elif dg["enabled"] and self._last_digest_day != today:
             hh, mm = [int(x) for x in dg["time"].split(":")]
             if dt.datetime.now() >= dt.datetime.combine(today, dt.time(hh, mm)):
                 self._last_digest_day = today
@@ -1192,6 +1198,11 @@ class App:
                 "Memóriavédelem", f"{dt.datetime.now():%Y.%m.%d. %H:%M} – a NAS szabad memóriája elfogyóban volt, ezért "
                 f"a Gemini Guard kikapcsolta: {shed}. A többi funkció tovább működik; a NAS szolgáltatásai védve vannak. "
                 "Újraindításkor a rendszer újra megpróbálja, ha lesz elég memória.")))
+
+    def _shift_report(self, since, until):
+        subject, text = build_shift_report(self.store, self.describer, since, until,
+                                           self.cfg["cloud"].get("context", ""), self.cfg["digest"]["use_llm"])
+        self.mailer.send(self.mailer.simple_message(subject, text))
 
     def _digest(self, day):
         subject, text = build_digest(self.store, self.describer, day, self.cfg["digest"]["use_llm"])
@@ -1242,6 +1253,8 @@ class App:
             c.start()
         if dt.datetime.now().weekday() == int(self.cfg["habits"].get("report_weekday", 6)):
             self._last_report_day = dt.date.today()          # induláskor ne küldjön heti összefoglalót
+        b = last_boundary(dt.datetime.now(), list(self.cfg["digest"].get("shifts") or []))
+        self._last_shift_end = b[1] if b else None            # induláskor ne küldjön azonnal
         if self.cfg["digest"]["enabled"]:
             now = dt.datetime.now()
             hh, mm = [int(x) for x in self.cfg["digest"]["time"].split(":")]

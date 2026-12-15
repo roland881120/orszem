@@ -108,6 +108,8 @@ class Mailer:
         start = dt.datetime.fromtimestamp(ev["start_ts"])
         title = f"{ev['camera']}: {ev['title']}" if ev.get("show_camera") else ev["title"]
         subject = f"{self.cfg['subject_prefix']} – {title}"
+        if int(ev.get("priority") or 0) >= 3:
+            subject = f"RENDKÍVÜLI JELENTÉS – {title}"
         if ev.get("interim"):
             subject += " (folyamatban)"
         lines = [f"Időpont: {start:%Y.%m.%d. %H:%M}", f"Kamera: {ev['camera']}",
