@@ -57,11 +57,11 @@ def build_digest(store, describer, day: dt.date, use_llm: bool = True) -> tuple[
 
 
 SHIFT_SYSTEM = (
-    "Egy családi ház biztonsági kamerarendszerének egy napszakra vonatkozó eseménynaplóját kapod. Írj belőle rövid, "
-    "tárgyilagos magyar jelentést a tulajdonosnak (3–6 mondat). Először azt írd, volt-e bármi, ami figyelmet érdemel: "
-    "idegen a telken, nyitva maradt kapu, a kutya kijutása, gyerek vagy idős családtag veszélyben, gyanús ácsorgás, "
-    "tűz/füst. Utána röviden a rutint (érkezések, távozások, futár, járókelők száma). Ha nyugodt volt, mondd ki "
-    "egy mondatban. Ne találj ki semmit, ami a naplóban nincs. A tokeneket ({T1}) változatlanul hagyd. "
+    "Egy családi ház kamerarendszerének egy napszakáról kapsz tömör kivonatot. Írj belőle 2–4 mondatos magyar "
+    "jelentést a tulajdonosnak. Az első mondat mondja ki egyértelműen: volt-e olyan, ami figyelmet érdemel "
+    "(idegen a telken, nyitva maradt kapu, kutya kint, gyerek vagy idős családtag veszélyben, a kerítésnél "
+    "matató vagy ácsorgó ember, tűz/füst) – ha igen, mi és mikor. A rutint (utcai forgalom, járókelők) legfeljebb "
+    "fél mondatban említsd. Ne ismételd a listát, ne találj ki semmit. A tokeneket ({T1}) hagyd változatlanul. "
     'Válasz JSON: {"jelentes": "<szöveg>"}'
 )
 
@@ -71,40 +71,61 @@ def shift_label(start: dt.datetime) -> str:
     return "Délelőtti" if 4 <= h < 12 else ("Délutáni" if 12 <= h < 20 else "Éjszakai")
 
 
+def _hm(e) -> str:
+    return f"{dt.datetime.fromtimestamp(e['start_ts']):%H:%M}"
+
+
+def _short(t: str, n: int = 160) -> str:
+    t = " ".join(str(t or "").split())
+    if len(t) <= n:
+        return t
+    cut = t[:n].rsplit(" ", 1)[0]
+    return cut + "…"
+
+
 def build_shift_report(store, describer, since: dt.datetime, until: dt.datetime, context: str = "",
                        use_llm: bool = True) -> tuple[str, str]:
-    """Napszak-jelentés: [since, until) események, MI-összefoglalóval (Gemini/Cloudflare), tartalék szöveggel."""
-    events = list(reversed(store.search("", since.timestamp(), until.timestamp(), 0, "", limit=2000)))
+    """Napszak-jelentés: rövid MI-összefoglaló, fontos események, családtagok, rutin összesítve."""
+    events = list(reversed(store.search("", since.timestamp(), until.timestamp(), 0, "", limit=5000)))
     label = shift_label(since)
     span = f"{since:%H:%M}–{until:%H:%M}"
-    counts = collections.Counter(k for e in events for k in e["kinds"])
-    lines = [f"{label} jelentés – {since:%Y.%m.%d.} {span}", f"Események: {len(events)}"]
-    for k, n in counts.most_common():
-        lines.append(f"  · {KIND_HU.get(k, k)}: {n}")
     notable = [e for e in events if e["priority"] >= 2]
+    family = [e for e in events if e["priority"] < 2 and (e.get("persons") or e.get("plates"))]
+    routine = [e for e in events if e["priority"] < 2 and not (e.get("persons") or e.get("plates"))]
+
+    parts: list[str] = []
     if notable:
-        lines += ["", "Figyelmet érdemlő:"]
-        for e in notable:
-            lines.append(f"  {dt.datetime.fromtimestamp(e['start_ts']):%H:%M} – {e['camera']}: {e['title']}. "
-                         f"{(e['description'] or '')[:220]}")
-    other = [e for e in events if e["priority"] < 2]
-    if other:
-        lines += ["", "Napló (röviden):"]
-        for e in other[-60:]:
+        parts.append(f"FONTOS ({len(notable)})")
+        for e in notable[:12]:
+            parts.append(f"  {_hm(e)}  {e['camera']}: {e['title']} – {_short(e['description'])}")
+        if len(notable) > 12:
+            parts.append(f"  … és még {len(notable) - 12} (a naplóban)")
+    else:
+        parts.append("FONTOS: nem volt.")
+    if family:
+        parts += ["", "CSALÁD, ISMERŐSÖK"]
+        for e in family[:25]:
             who = ", ".join((e.get("persons") or []) + (e.get("plates") or []))
-            lines.append(f"  {dt.datetime.fromtimestamp(e['start_ts']):%H:%M} {e['camera']}: {e['title']}"
-                         + (f" ({who})" if who else ""))
-    stats = "\n".join(lines)
+            parts.append(f"  {_hm(e)}  {who}: {e['title']}")
+        if len(family) > 25:
+            parts.append(f"  … és még {len(family) - 25}")
+    if routine:
+        cnt = collections.Counter(_short(e["title"], 50) for e in routine)
+        top = ", ".join(f"{t.lower()} {n}×" for t, n in cnt.most_common(6))
+        rest = len(routine) - sum(n for _, n in cnt.most_common(6))
+        parts += ["", f"RUTIN ({len(routine)} esemény): {top}" + (f", egyéb {rest}×" if rest > 0 else "")]
+    body = "\n".join(parts)
+
     summary = None
     if use_llm and events and describer is not None:
         tokens: dict = {}
-        anon = stats
+        anon = body
         for e in events:
             for v in (e.get("persons") or []) + (e.get("plates") or []):
                 tokens.setdefault(v, f"{{T{len(tokens) + 1}}}")
         for v, t in sorted(tokens.items(), key=lambda x: -len(x[0])):
             anon = anon.replace(v, t)
-        facts = (("A háztartásról: " + context + "\n\n") if context else "") + anon
+        facts = (("A háztartásról: " + context + "\n\n") if context else "") + f"{label} időszak {span}\n\n" + anon
         try:
             if describer.cfg["provider"] == "gemini" and describer.available():
                 from .describe import repair_json
@@ -122,10 +143,10 @@ def build_shift_report(store, describer, since: dt.datetime, until: dt.datetime,
         if not events:
             summary = "Ebben a napszakban nem volt rögzített esemény."
         elif not notable:
-            summary = f"Nyugodt időszak: {len(events)} rutinesemény, figyelmet érdemlő nem volt."
+            summary = "Nyugodt időszak, figyelmet érdemlő esemény nem volt."
         else:
-            summary = f"{len(events)} eseményből {len(notable)} érdemel figyelmet (lent)."
-    return f"{label} jelentés ({since:%m.%d.} {span})", summary + "\n\n" + stats
+            summary = f"{len(notable)} figyelmet érdemlő esemény volt (lent)."
+    return f"{label} jelentés ({since:%m.%d.} {span})", summary + "\n\n" + body
 
 
 def last_boundary(now: dt.datetime, times: list[str]) -> tuple[dt.datetime, dt.datetime] | None:

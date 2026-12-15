@@ -37,3 +37,4 @@ def test_shift_report_with_gemini_summary():
             return '{"jelentes": "Egy idegen bejött a kertbe; {T1} is járt kint."}', 0.001
     subj, text = build_shift_report(Store(), D(), now - dt.timedelta(hours=8), now, "három felnőtt, westie")
     assert subj.startswith("Délelőtti jelentés") and "Roland is járt kint" in text and "Idegen a kertben" in text
+    assert "CSALÁD" in text and "Roland: Járókelő" in text
