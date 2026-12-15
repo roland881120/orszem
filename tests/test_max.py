@@ -175,6 +175,7 @@ def test_recurring_stranger_alert_and_day_context():
         s = _session(10, now - ago)
         s.id = f"r{i}"
         s.flags.add("kerites_elott")
+        s.perimeter_seconds = 30                    # ácsorgott a kerítésnél (nem csak elsétált)
         sent, seen = _finalize(app, s, base)
         outs.append((sent, seen))
     assert not outs[0][0] and not outs[1][0]
@@ -321,3 +322,20 @@ def test_advanced_settings_everything_editable():
     sent.clear()
     app.cloud.analyze(_session(5), [np.full((360, 640, 3), 90, np.uint8)], [], False, app.cameras[0].zones)
     assert sent["sys"].startswith("Egy magyar családi ház")
+
+
+def test_passing_dark_coats_are_not_recurring_strangers():
+    tmp = tempfile.mkdtemp()
+    cfg, p = _cfg(tmp, cloud={"recurrence_alert": 3})
+    app = M.App(cfg, p)
+    now = time.time()
+    base = {"cat": "semmi", "priority": 0, "notify": False, "title": "Elhaladó", "text": "Valaki elsétált.",
+            "reason": "", "tag": "gyalogos", "look": "sötét kabát, sötét nadrág", "box": None}
+    for i, ago in enumerate((3000, 2400, 1800, 900, 60)):
+        s = _session(10, now - ago)
+        s.id = f"p{i}"
+        s.flags.add("kerites_elott")                 # csak elhaladt, nem ácsorgott
+        sent, _ = _finalize(app, s, base)
+        assert not sent
+    ev = app.store.get("p4")
+    assert "Visszatérő" not in ev["title"]

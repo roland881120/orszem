@@ -60,6 +60,7 @@ HELP = {
             "escalation_model": "ellenőrző (erősebb) modell", "max_images": "képek a napi összefoglalóhoz",
             "image_max_side": "elküldött kép hosszabb oldala (pixel)", "redact_plates": "rendszámok kitakarása a felhő előtt",
             "timeout_seconds": "MI-hívás időkorlátja (mp)",
+            "recurrence_look": "Visszatérő idegen ruházat alapján is (de csak ha a telekre lépett vagy a kerítésnél ácsorgott – az utcán elhaladókra soha). Kikapcsolva csak az arc számít.",
             "max_output_tokens": "A válasz és a gondolkodás együttes tokenkerete. Ha kevés, a válasz félbeszakad („értelmezhetetlen válasz”).", "extra_body": "Cloudflare extra paraméterek",
             "min_priority": "felhős szöveg ettől a prioritástól (helyi mód)"},
     "email": {"enabled": "e-mail küldés", "smtp_host": "SMTP-kiszolgáló", "smtp_port": "SMTP-port",

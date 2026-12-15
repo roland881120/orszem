@@ -243,7 +243,8 @@ DEFAULTS: dict[str, Any] = {
         "day_context": True,              # az aznapi korábbi események az MI-nek (terepszemle felismerése)
         "static_minutes": 20,             # ennyi ideje ugyanott álló jármű (parkoló autó, talicska) nem számít az előszűrésnél
         "static_forget_hours": 6,
-        "recurrence_alert": 3,            # ugyanaz az idegen (külső jegyek alapján) ennyiedszerre aznap → jelzés
+        "recurrence_alert": 3,            # ugyanaz az idegen ennyiedszerre aznap → jelzés (arc alapján mindig)
+        "recurrence_look": True,          # külső (ruha) alapján csak ha a telken volt vagy a kerítésnél ácsorgott
     },
     "scene": {
         # Helyszín-értelmezés: az MI egy nappali képből maga rajzolja a telek részeit, a kerítést,
