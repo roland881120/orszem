@@ -338,6 +338,10 @@ def build_facts(s: Session, zones: ZoneSet, names: list[str], night: bool, conte
                  "történik (ott álló, létrázó, dolgozó, sétáló ember), az utcai esemény, legfeljebb 0-s prioritás, és "
                  "ne írd róla, hogy „a kerítésnél” vagy „a kerítés előtt” volt. Ha bizonytalan vagy, melyik oldalon "
                  "van, írd: „az utcán”.")
+    lines.append("Ha a SAJÁT kapu kinyílik vagy bezárul, vagy a telekről autó áll ki / a telekre autó áll be, azt "
+                 "mindig írd bele a címbe (pl. „Kapunyitás, a piros autó kiállt”), és ilyenkor ne a „semmi” "
+                 "kategóriát add, hanem jarmu_tavozott / jarmu_erkezett / ismeros / szemely – ez a család mozgása, "
+                 "a naplóban látszania kell (a prioritás maradhat 0).")
     own = [z.title for z in zones.zones if z.own]
     if own:
         lines.append("A saját terület részei a képen: " + ", ".join(own) + ". Ami ezeken kívül van, az nem a telek.")

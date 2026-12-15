@@ -245,7 +245,9 @@ class WebServer:
                 cam = cam or p["camera"]
                 kinds, hours = p["kinds"] or None, p["hours"]
                 fts = " ".join(p["fts"])
-        events = self.store.search(fts, since, until, prio, kind, limit=150, camera=cam, kinds=kinds, hours=hours)
+        show_all = qs.get("mind") == "1" or bool(q) or bool(kind) or prio > 0
+        events = self.store.search(fts, since, until, prio, kind, limit=150, camera=cam, kinds=kinds, hours=hours,
+                                   hide_noise=not show_all)
         if not events and q and fts and fts != q and (kinds or since or hours or cam):
             events = self.store.search(" ".join(p.get("terms", [])), since, until, prio, kind, limit=150,
                                        camera=cam, kinds=kinds, hours=hours)
@@ -268,6 +270,16 @@ class WebServer:
             items.append(f"<a class='ev' href='/event/{e['id']}' style='border-left-color:{col}'>"
                          f"{f'<img src={chr(39)}{img}{chr(39)} loading=lazy>' if img else ''}<div><b>{html.escape(e['title'])}</b>"
                          f"<div class='meta'>{start:%Y.%m.%d. %H:%M} · {html.escape(e['camera'] or '')} · {p}{' · ✉' if e['notified'] else ''}</div>{tags}</div></a>")
+        if not show_all:
+            d_since = since or (dt.datetime.combine(dt.date.today(), dt.time()).timestamp())
+            n_hidden = self.store.count_noise(d_since, until, cam)
+            if n_hidden:
+                link = "?" + "&".join(f"{k}={quote(str(v))}" for k, v in qs.items() if v) + ("&" if qs else "") + "mind=1"
+                form += (f"<div class='interp'>{n_hidden} rutin utcai mozgás elrejtve"
+                         f"{'' if day else ' (ma)'} · <a href='{link}'>mutasd azokat is</a></div>")
+        elif qs.get("mind") == "1":
+            link = "?" + "&".join(f"{k}={quote(str(v))}" for k, v in qs.items() if v and k != "mind")
+            form += f"<div class='interp'>Minden esemény látszik · <a href='{link or '/'}'>rutin mozgás elrejtése</a></div>"
         if interp:
             form += (f"<div class='interp'>Értelmezés: {html.escape(interp)} · "
                      f"<a href='/?q={quote(q)}&pontos=1'>pontos szöveges keresés</a></div>")

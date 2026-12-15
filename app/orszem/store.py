@@ -45,6 +45,11 @@ MIGRATIONS = {"events": [("linked", "TEXT"), ("meta", "TEXT"), ("camera_id", "TE
               "routine": [("look", "TEXT")]}
 
 
+
+# „zaj”: 0-s prioritású, csak sima mozgás, ismerős/rendszám nélkül (utcai forgalom, árnyék, objektum nélküli mozgás)
+NOISE_SQL = ("NOT (e.priority = 0 AND COALESCE(e.kinds, '[]') IN ('[]', '[\"motion\"]') "
+             "AND COALESCE(e.persons, '[]') IN ('[]', '') AND COALESCE(e.plates, '[]') IN ('[]', ''))")
+
 class Store:
     def __init__(self, data_dir: str):
         self.path = os.path.join(data_dir, "orszem.db")
@@ -155,7 +160,8 @@ class Store:
 
     def search(self, q: str = "", since: float | None = None, until: float | None = None,
                min_priority: int = 0, kind: str = "", limit: int = 100, offset: int = 0,
-               camera: str = "", kinds: list | None = None, hours: tuple | None = None) -> list[dict]:
+               camera: str = "", kinds: list | None = None, hours: tuple | None = None,
+               hide_noise: bool = False) -> list[dict]:
         sql = "SELECT e.* FROM events e"
         args: list = []
         where = ["e.priority >= ?"]
@@ -180,6 +186,8 @@ class Store:
         if kinds:
             where.append("(" + " OR ".join("e.kinds LIKE ?" for _ in kinds) + ")")
             args += [f'%"{k}"%' for k in kinds]
+        if hide_noise:
+            where.append(NOISE_SQL)
         sql += " WHERE " + " AND ".join(where) + " ORDER BY e.start_ts DESC LIMIT ? OFFSET ?"
         # órasáv-szűrés Pythonban (helyi idő szerint), ezért bővebb lekérdezés
         args += [limit * 4 if hours else limit, offset]
@@ -195,6 +203,20 @@ class Store:
                 return a <= h < b if a < b else (h >= a or h < b)
             out = [e for e in out if ok(e["start_ts"])][:limit]
         return out
+
+    def count_noise(self, since: float | None = None, until: float | None = None, camera: str = "") -> int:
+        sql, args = "SELECT COUNT(*) FROM events e WHERE NOT " + NOISE_SQL, []
+        if since:
+            sql += " AND e.start_ts >= ?"
+            args.append(since)
+        if until:
+            sql += " AND e.start_ts < ?"
+            args.append(until)
+        if camera:
+            sql += " AND e.camera = ?"
+            args.append(camera)
+        with self._lock:
+            return int(self.db.execute(sql, args).fetchone()[0])
 
     def get(self, event_id: str) -> dict | None:
         with self._lock:

@@ -663,6 +663,8 @@ class App:
         if names and r["cat"] == "szemely" and prio <= 2:
             r["cat"] = "ismeros"
         kinds = [C.KIND_OF[r["cat"]]]
+        if r["cat"] == "semmi" and getattr(self, "_moved_lines", {}).get(cam.id):
+            kinds = ["vehicle_departure"]              # helyben látott elhajtás: ne vesszen el a rutin-zajban
         adj, why = self.learner.priority_adjust(cam.id, kinds, [], night)
         if adj and not hazard and prio > 0 and not (adj < 0 and prio >= 3):   # életvédelmi riasztást nem tompít
             prio = max(0, prio + adj)
