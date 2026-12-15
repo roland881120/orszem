@@ -114,6 +114,16 @@ def build_shift_report(store, describer, since: dt.datetime, until: dt.datetime,
         top = ", ".join(f"{t.lower()} {n}×" for t, n in cnt.most_common(6))
         rest = len(routine) - sum(n for _, n in cnt.most_common(6))
         parts += ["", f"RUTIN ({len(routine)} esemény): {top}" + (f", egyéb {rest}×" if rest > 0 else "")]
+    # rendszer-diagnosztika: kapta-e az MI a videóklipet (enélkül csak 3–4 állóképet lát, a mozdulatsort nem)
+    ai = [e for e in events if isinstance(e.get("meta"), dict) and e["meta"].get("modell")]
+    if ai:
+        with_clip = sum(1 for e in ai if (e["meta"].get("media") or {}).get("klip_mp"))
+        why = collections.Counter(str((e["meta"].get("media") or {}).get("klip_nincs") or "nincs adat")
+                                  for e in ai if not (e["meta"].get("media") or {}).get("klip_mp"))
+        line = f"RENDSZER: MI-elemzés {len(ai)}×, ebből videóklippel {with_clip}×"
+        if why:
+            line += " · klip nélkül: " + "; ".join(f"{k} ({n}×)" for k, n in why.most_common(3))
+        parts += ["", line]
     body = "\n".join(parts)
 
     summary = None

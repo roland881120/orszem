@@ -461,6 +461,7 @@ class CloudAnalyzer:
         labels = [f"{i + 1}. állókép" + (f" ({dt.datetime.fromtimestamp(stamps[i]):%H:%M:%S})" if stamps and i < len(stamps) else "")
                   for i in range(len(imgs))]
         gem = self.d.cfg["provider"] == "gemini"
+        media_fail = ""
         try:
             if gem:
                 try:
@@ -470,6 +471,8 @@ class CloudAnalyzer:
                         raise
                     # elutasított vagy túl lassú videós kérés: újra csak állóképekkel (kisebb, gyorsabb)
                     log.warning("Videós elemzés sikertelen (%s) – újra csak állóképekkel", str(exc)[:160])
+                    media_fail = str(exc)[:160]
+                    self.errors.append((time.time(), "videós kérés: " + media_fail))
                     media = None
                     text, cost = self.d._gemini(facts, imgs, SYS, labels=labels)
             else:
@@ -481,6 +484,8 @@ class CloudAnalyzer:
             self.errors.append((time.time(), str(exc)[:300]))
             return None
         r = parse_result(text)
+        if r is not None and media_fail:
+            r["media_fail"] = media_fail
         if r is None:
             log.warning("A felhős MI válasza nem értelmezhető: %s", (text or "")[:200])
             self.errors.append((time.time(), "értelmezhetetlen válasz: " + (text or "")[:200]))

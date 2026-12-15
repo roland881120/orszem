@@ -646,6 +646,9 @@ class App:
                 r["ai_raw"] = {"cat": r["cat"], "priority": r["priority"], "notify": r["notify"]}
                 r["media"] = {k: v for k, v in minfo.items() if not k.startswith("_")}
                 r["_clip"] = minfo.get("_clip_bytes")
+                if r.get("media_fail"):
+                    r["media"].pop("klip_mp", None)
+                    r["media"]["klip_nincs"] = "a Gemini nem fogadta el: " + r["media_fail"]
         if r is None:                                 # MI nem elérhető: óvatos helyi tartalék
             person = "person" in objs or bool(names)
             # csak az ismeretlen személy számít; jármű/állat/árnyék MI nélkül csak naplóbejegyzés
