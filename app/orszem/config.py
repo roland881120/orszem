@@ -244,7 +244,7 @@ DEFAULTS: dict[str, Any] = {
         "static_minutes": 20,             # ennyi ideje ugyanott álló jármű (parkoló autó, talicska) nem számít az előszűrésnél
         "static_forget_hours": 6,
         "recurrence_alert": 3,            # ugyanaz az idegen ennyiedszerre aznap → jelzés (arc alapján mindig)
-        "recurrence_look": True,          # külső (ruha) alapján csak ha a telken volt vagy a kerítésnél ácsorgott
+        "recurrence_look": True,          # ruha alapján csak ácsorgásnál vagy gyanús viselkedésnél (járókelőnél soha)
     },
     "scene": {
         # Helyszín-értelmezés: az MI egy nappali képből maga rajzolja a telek részeit, a kerítést,

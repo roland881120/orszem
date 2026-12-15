@@ -335,7 +335,7 @@ def test_passing_dark_coats_are_not_recurring_strangers():
         s = _session(10, now - ago)
         s.id = f"p{i}"
         s.flags.add("kerites_elott")                 # csak elhaladt, nem ácsorgott
-        sent, _ = _finalize(app, s, base)
+        sent, _ = _finalize(app, s, dict(base, cat="szemely" if i % 2 else "semmi", priority=i % 2))
         assert not sent
     ev = app.store.get("p4")
     assert "Visszatérő" not in ev["title"]
