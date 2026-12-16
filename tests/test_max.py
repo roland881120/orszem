@@ -399,12 +399,18 @@ def test_person_closeup_crop():
     class Det:
         name = "teszt"
 
+        n = 0
+
         def detect(self, img):
-            return [Detection("person", 0.8, (0.40, 0.40, 0.45, 0.55))] if img.shape[1] > 2000 else []
+            if img.shape[1] <= 2000:
+                return []
+            Det.n += 1                                  # sétál: képenként odébb látszik
+            x = 0.40 + 0.03 * Det.n
+            return [Detection("person", 0.8, (x, 0.40, x + 0.05, 0.55))]
     app.detector = Det()
     s = _session(10, time.time() - 30)
     big = np.zeros((1440, 2560, 3), np.uint8)
-    s.frames = [(time.time() - 20 + i * 3, big[::4, ::4].copy(), big, 0.01) for i in range(3)]
+    s.frames = [(time.time() - 20 + i * 3, big[::4, ::4].copy(), big.copy(), 0.01) for i in range(3)]
     out = app._person_closeups(app.cameras[0], s)
     assert 1 <= len(out) <= 2 and max(out[0][0].shape[:2]) == 640
 

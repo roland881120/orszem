@@ -572,14 +572,27 @@ class App:
                             perimeter and cam.zones.by_name(z).role == "perimeter"))
                                for z in cam.zones.zones_at(ax, ay, d.label)):
                         continue
-                found.append((d.score * ((d.box[2] - d.box[0]) * (d.box[3] - d.box[1])) ** 0.5, ts, img, d.box))
+                found.append((d.score * ((d.box[2] - d.box[0]) * (d.box[3] - d.box[1])) ** 0.5, ts, img, d.box, d.score))
         self._person_hits = getattr(self, "_person_hits", {})
+        self._person_hits[cam.id] = list(found)
+        # csak az a „személy” számít, akit legalább két különböző képkockán, közel ugyanott is lát a detektor
+        # (egy hordó, árnyék, fejtámla egy-egy képen felvillan – a valódi ember több képen is ott van)
+        def _partner(f):
+            b = f[3]
+            r = 1.5 * max(b[2] - b[0], b[3] - b[1])
+            return any(g[1] != f[1] and abs((g[3][0] + g[3][2]) / 2 - (b[0] + b[2]) / 2) < r
+                       and abs((g[3][1] + g[3][3]) / 2 - (b[1] + b[3]) / 2) < r for g in found)
+        nfr = max(1, len({f[1] for f in found}), len(s.frames))
+        def _fixed(f):
+            same = {g[1] for g in found if _iou(g[3], f[3]) > 0.6}
+            return len(same) >= max(3, 0.6 * nfr)
+        found = [f for f in found if f[4] >= 0.4 and _partner(f) and not _fixed(f)]
         self._person_hits[cam.id] = list(found)
         if not found:
             return []
         found.sort(key=lambda x: -x[0])
         out, used = [], []
-        for _, ts, img, b in found:
+        for _, ts, img, b, _sc in found:
             if any(abs(ts - u) < 2.0 for u in used):
                 continue                              # időben szórt nagyítások
             h, w = img.shape[:2]
@@ -599,14 +612,14 @@ class App:
                 break
         return out
 
-    def _mail_parts(self, cam: Camera, s, jpgs: list, mark, closeups: list) -> list | None:
+    def _mail_parts(self, cam: Camera, s, jpgs: list, mark, closeups: list, ai_person: bool = True) -> list | None:
         """Levél képanyaga: 1 fő kép (MI-kiemeléssel, ha van) + az esemény animációja + személy-nagyítások.
         A többi állókép csak a naplóban – a levél ne legyen zsúfolt, ismétlődő képekkel."""
         if not self.cfg["email"].get("compact_mail", True) or not jpgs:
             return None
         from .clip import make_gif
         hero, cap = (mark, "MI-kiemeléssel") if mark is not None else (None, "")
-        hits = getattr(self, "_person_hits", {}).get(cam.id) or []
+        hits = []                                   # a helyi detektor kerete nem kerül a levélbe (gyakran téved)
         if hero is None and hits:
             # a legjobb személy-találat képkockája, az összes ott látott személy bekeretezve
             from .clip import draw_box
@@ -622,7 +635,7 @@ class App:
             img = draw_box(cam.zones.apply_privacy_mask(best[2]), [u[1] * 1000, u[0] * 1000, u[3] * 1000, u[2] * 1000])
             hero = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 85])[1].tobytes()
             cap = f"Személy {dt.datetime.fromtimestamp(best[1]):%H:%M:%S}"
-        parts = [("kep.jpg", _resize_jpeg(hero if hero is not None else jpgs[0]), "jpeg", "hero", cap)]
+        parts = [("kep.jpg", _resize_jpeg(hero if hero is not None else jpgs[len(jpgs) // 2]), "jpeg", "hero", cap)]
         try:
             gif = make_gif(list(s.clip), mask=cam.zones.apply_privacy_mask)
         except Exception as exc:
@@ -630,7 +643,7 @@ class App:
             gif = None
         if gif and len(gif) < 3_500_000:
             parts.append(("lefolyas.gif", gif, "gif", "anim", "Az esemény lefolyása"))
-        for k, (c, ts) in enumerate(closeups[:2], 1):
+        for k, (c, ts) in enumerate(closeups[:2] if ai_person else [], 1):
             j = cv2.imencode(".jpg", c, [int(cv2.IMWRITE_JPEG_QUALITY), 82])[1].tobytes()
             parts.append((f"nagyitas_{k}.jpg", j, "jpeg", "small",
                           f"Nagyítás {dt.datetime.fromtimestamp(ts):%H:%M:%S}"))
@@ -693,6 +706,8 @@ class App:
                     out.add(g)
         # a régóta ugyanott álló jármű az esemény közben eltűnt a helyéről → elhajtott/elmozdult (saját terület!)
         last = len(imgs) - 1
+        if not self.cfg["cloud"].get("departure_hint", False):
+            seen = {}                              # alapból KI: éjjel/takarásnál a detektor „elveszti” az autót → hamis
         for e, idx in seen.values():
             if e.get("g", "vehicle") != "vehicle":
                 continue
@@ -809,9 +824,11 @@ class App:
         if r is None:
             media, minfo = self._media(cam, s)
             moved = getattr(self, "_moved_lines", {}).get(cam.id, [])
-            cl_lines = ([f"Az utolsó {len(closeups)} kép NAGYÍTÁS: a helyi detektor ezeken a pillanatokon személyt "
-                         "talált, aki a teljes képen kicsi. Ezek alapján döntsd el, ki ő és mit csinál (pl. a kapun jön "
-                         "be vagy megy ki, a telken sétál, vagy csak az utcán halad el)."] if closeups else [])
+            cl_lines = ([f"Az utolsó {len(closeups)} kép NAGYÍTÁS: az egyszerű helyi detektor ezeken a helyeken "
+                         "személyt SEJT, aki a teljes képen kicsi. Ez gyakran téved (hordó, oszlop, árnyék, autóülés): "
+                         "csak akkor vedd figyelembe, ha a nagyításon ÉS a teljes képeken is egyértelműen ember látszik. "
+                         "Ha igen, döntsd el, mit csinál (a kapun jön be vagy megy ki, a telken sétál, vagy csak az "
+                         "utcán halad el). Ha nem látsz embert, ne írj személyről."] if closeups else [])
             r = self.cloud.analyze(s, imgs + [c for c, _ in closeups], names, night, cam.zones,
                                    self._cloud_extra(cam, s) + face_lines + moved + cl_lines,
                                    media=media, stamps=stamps + [t for _, t in closeups])
@@ -944,7 +961,8 @@ class App:
         log.info("[%s] %s (p%d, %s%s) – %s", cam.name, ev["title"], prio, r.get("source"),
                  f", szokás: {h_state}" if h_state else "", ev["description"])
         sent = "interim_sent" in s.flags
-        gate = r.get("gate") if r.get("source") == "ai" and r["cat"] != "semmi" else ""
+        gate = (r.get("gate") if r.get("source") == "ai" and r["cat"] in ("szemely", "ismeros", "gyanus") else "")
+        # autó ki-be: csak napló (a gyors modell sokszor a szomszéd/utcai autót nézi a sajátnak)
         gate_mail = bool(gate) and bool(self.cfg["email"].get("notify_gate", True)) and self.cfg["email"]["enabled"]
         if (r["notify"] or hazard or gate_mail) and not sent:
             urgent = prio >= 3
@@ -954,7 +972,8 @@ class App:
                 ok, key = True, f"kapu:{cam.id}:{gate}"
             if ok and self.mailer.allowed(key, prio, hazard=hazard, urgent=urgent):
                 msg = self.mailer.event_message(ev, [_resize_jpeg(j) for j in jpgs], jpgs[:1], self.web_url,
-                                                parts=self._mail_parts(cam, s, jpgs, mark, closeups))
+                                                parts=self._mail_parts(cam, s, jpgs, mark, closeups,
+                                                                       ai_person=r["cat"] in ("szemely", "ismeros", "gyanus", "eses", "eroszak")))
                 if self.mailer.send(msg):
                     self.store.mark_notified(s.id)
                     sent = True

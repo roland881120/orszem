@@ -226,6 +226,7 @@ def test_static_vehicle_stops_passing_prefilter_but_person_never():
 
 def test_parked_vehicle_leaving_is_reported():
     app, cam, sent = _app()
+    app.cfg["cloud"]["departure_hint"] = True
 
     class D:
         def __init__(self, label, box):
