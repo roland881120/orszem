@@ -193,15 +193,77 @@ def draw_box(img: np.ndarray, box, label: str = "") -> np.ndarray:
     return out
 
 
-def make_gif(frames: list, width: int = 480, max_frames: int = 16, mask=None) -> bytes | None:
-    """Rövid animáció a levélbe (iPhone Mail, Gmail lejátssza): a klip képkockáiból, egyenletesen ritkítva."""
+def _focus_window(frames: list, focus, span: float = 10.0) -> list:
+    """A klip legmozgalmasabb ~span másodperce a SAJÁT területen (az utcai forgalom ne vigye el az animációt)."""
+    small, prev, energy, acc = None, None, [], []
+    for ts, j in frames:
+        im = cv2.imdecode(np.frombuffer(j, np.uint8), cv2.IMREAD_GRAYSCALE)
+        if im is None:
+            energy.append(0.0)
+            continue
+        im = cv2.resize(im, (160, int(im.shape[0] * 160 / im.shape[1])))
+        im = cv2.GaussianBlur(im, (5, 5), 0)
+        if small is None:
+            small = focus(im.shape[1], im.shape[0]) if focus else np.full(im.shape, 255, np.uint8)
+        mv = None if prev is None else ((cv2.absdiff(im, prev) > 18) & (small > 0))
+        e = 0.0 if mv is None else float(np.mean(mv))
+        if mv is not None and e > 0.25 * max(1e-6, float(np.mean(small > 0))):
+            e, mv = 0.0, None                      # fényváltás (reflektor, autó lámpája) – nem mozgás
+        energy.append(e)
+        acc.append(mv)
+        prev = im
+    best, bi, bj = -1.0, 0, len(frames)
+    j = 0
+    for i in range(len(frames)):
+        while j < len(frames) and frames[j][0] - frames[i][0] <= span:
+            j += 1
+        e = sum(energy[i:j])
+        if e > best:
+            best, bi, bj = e, i, j
+    if best <= 0:
+        return frames[-int(span * 2):], None
+    # a mozgás befoglaló téglalapja ebben a szakaszban (normalizált) – erre nagyítunk
+    m = None
+    for a in acc[bi:bj]:
+        if a is not None:
+            m = a.copy() if m is None else (m | a)
+    roi = None
+    if m is not None and m.any():
+        m = cv2.morphologyEx(m.astype(np.uint8), cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
+        ys, xs = np.nonzero(m)
+        if len(xs) > 3:
+            h, w = m.shape
+            x0, x1 = np.percentile(xs, 2) / w, (np.percentile(xs, 98) + 1) / w
+            y0, y1 = np.percentile(ys, 2) / h, (np.percentile(ys, 98) + 1) / h
+            roi = (x0, y0, x1, y1)
+    return frames[max(0, bi - 2):min(len(frames), bj + 2)], roi
+
+
+def _roi_crop(roi, w: int, h: int, min_frac: float = 0.45):
+    """A kép arányát megtartó kivágás a mozgás köré, legalább a kép min_frac részével (ne legyen túlnagyítva)."""
+    x0, y0, x1, y1 = roi
+    f = min(1.0, max(min_frac, (x1 - x0) * 1.5, (y1 - y0) * 1.5))   # normalizált egységben azonos → arány marad
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    ax = min(max(0.0, cx - f / 2), 1 - f)
+    ay = min(max(0.0, cy - f / 2), 1 - f)
+    return int(ax * w), int(ay * h), int((ax + f) * w), int((ay + f) * h)
+
+
+def make_gif(frames: list, width: int = 480, max_frames: int = 22, mask=None, focus=None) -> bytes | None:
+    """Rövid animáció a levélbe (iPhone Mail, Gmail lejátssza): a klip legmozgalmasabb, saját területen zajló
+    szakaszából (focus: saját terület maszkja), legfeljebb max_frames képkockával."""
     try:
         from PIL import Image
     except Exception:
         return None
     if len(frames) < 4:
         return None
-    step = max(1, len(frames) // max_frames)
+    roi = None
+    try:
+        frames, roi = _focus_window(list(frames), focus)
+    except Exception:
+        pass
+    step = max(1, -(-len(frames) // max_frames))
     pick = frames[::step][:max_frames]
     imgs = []
     for _, j in pick:
@@ -210,12 +272,15 @@ def make_gif(frames: list, width: int = 480, max_frames: int = 16, mask=None) ->
             continue
         if mask is not None:
             im = mask(im)
+        if roi is not None:
+            a = _roi_crop(roi, im.shape[1], im.shape[0])
+            im = im[a[1]:a[3], a[0]:a[2]]
         h, w = im.shape[:2]
         im = cv2.resize(im, (width, int(h * width / w)), interpolation=cv2.INTER_AREA)
         imgs.append(Image.fromarray(cv2.cvtColor(im, cv2.COLOR_BGR2RGB)).quantize(colors=128, method=Image.Quantize.MEDIANCUT))
     if len(imgs) < 4:
         return None
-    dur = int(1000 * max(0.25, min(0.8, (pick[-1][0] - pick[0][0]) / max(1, len(pick) - 1) / 1.5)))
+    dur = int(1000 * max(0.3, min(0.7, (pick[-1][0] - pick[0][0]) / max(1, len(pick) - 1))))
     import io
     buf = io.BytesIO()
     imgs[0].save(buf, format="GIF", save_all=True, append_images=imgs[1:], duration=dur, loop=0, optimize=False)

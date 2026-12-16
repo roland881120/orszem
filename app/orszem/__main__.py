@@ -637,7 +637,8 @@ class App:
             cap = f"Személy {dt.datetime.fromtimestamp(best[1]):%H:%M:%S}"
         parts = [("kep.jpg", _resize_jpeg(hero if hero is not None else jpgs[len(jpgs) // 2]), "jpeg", "hero", cap)]
         try:
-            gif = make_gif(list(s.clip), mask=cam.zones.apply_privacy_mask)
+            from .cloud import own_area_mask
+            gif = make_gif(list(s.clip), mask=cam.zones.apply_privacy_mask, focus=own_area_mask(cam.zones))
         except Exception as exc:
             log.debug("GIF hiba: %s", exc)
             gif = None
