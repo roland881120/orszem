@@ -562,6 +562,8 @@ class App:
                                for z in cam.zones.zones_at(ax, ay, d.label)):
                         continue
                 found.append((d.score * ((d.box[2] - d.box[0]) * (d.box[3] - d.box[1])) ** 0.5, ts, img, d.box))
+        self._person_hits = getattr(self, "_person_hits", {})
+        self._person_hits[cam.id] = list(found)
         if not found:
             return []
         found.sort(key=lambda x: -x[0])
@@ -592,8 +594,24 @@ class App:
         if not self.cfg["email"].get("compact_mail", True) or not jpgs:
             return None
         from .clip import make_gif
-        parts = [("kep.jpg", _resize_jpeg(mark if mark is not None else jpgs[0]), "jpeg", "hero",
-                  "MI-kiemeléssel" if mark is not None else "")]
+        hero, cap = (mark, "MI-kiemeléssel") if mark is not None else (None, "")
+        hits = getattr(self, "_person_hits", {}).get(cam.id) or []
+        if hero is None and hits:
+            # a legjobb személy-találat képkockája, az összes ott látott személy bekeretezve
+            from .clip import draw_box
+            best = max(hits, key=lambda x: x[0])
+            b0 = best[3]
+            bw, bh = b0[2] - b0[0], b0[3] - b0[1]
+            e = (b0[0] - 0.6 * bw, b0[1] - 0.25 * bh, b0[2] + 0.6 * bw, b0[3] + 0.25 * bh)
+            near = [h[3] for h in hits if h[1] == best[1] and h[3][0] >= e[0] and h[3][1] >= e[1]
+                    and h[3][2] <= e[2] and h[3][3] <= e[3]] or [b0]   # csak a közvetlen szomszédok
+            u = (min(x[0] for x in near), min(x[1] for x in near), max(x[2] for x in near), max(x[3] for x in near))
+            pad = 0.01                              # egyetlen, tiszta keret a fő szereplő(k) körül
+            u = (max(0, u[0] - pad), max(0, u[1] - pad), min(1, u[2] + pad), min(1, u[3] + pad))
+            img = draw_box(cam.zones.apply_privacy_mask(best[2]), [u[1] * 1000, u[0] * 1000, u[3] * 1000, u[2] * 1000])
+            hero = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 85])[1].tobytes()
+            cap = f"Személy {dt.datetime.fromtimestamp(best[1]):%H:%M:%S}"
+        parts = [("kep.jpg", _resize_jpeg(hero if hero is not None else jpgs[0]), "jpeg", "hero", cap)]
         try:
             gif = make_gif(list(s.clip), mask=cam.zones.apply_privacy_mask)
         except Exception as exc:
