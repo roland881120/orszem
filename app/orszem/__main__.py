@@ -660,11 +660,14 @@ class App:
         self._moved_lines = getattr(self, "_moved_lines", {})
         self._moved_lines[cam.id] = []
         tiled = bool(self.cfg["cloud"].get("prefilter_tiles", True))
+        veh_boxes: dict[int, list] = {}            # képenként minden jármű-doboz (takarásnál is)
         for i, img in enumerate(imgs):
             for d in (self._detect_tiled(img) if tiled else self.detector.detect(img)):
                 g = groups.get(d.label)
                 if not g:
                     continue
+                if g == "vehicle":
+                    veh_boxes.setdefault(i, []).append(tuple(d.box))
                 hit: list = []
                 inside = True
                 if cam.zones.zones:
@@ -685,13 +688,18 @@ class App:
         for e, idx in seen.values():
             if e.get("g", "vehicle") != "vehicle":
                 continue
-            if last >= 1 and last not in idx and min(idx) < last:
+            def _there(k):                        # van-e a k. képen bármilyen jármű az álló jármű helyén
+                return any(_iou(e["box"], b) > 0.15 for b in veh_boxes.get(k, []))
+            # csak akkor „ment el”, ha az utolsó KÉT képen sincs ott semmilyen jármű (takarás, félig kilógó autó,
+            # ember előtte – ezek nem elhajtás)
+            if last >= 2 and min(idx) < last - 1 and not _there(last) and not _there(last - 1):
                 x = (e["box"][0] + e["box"][2]) / 2
                 pos = "bal oldalt" if x < 0.35 else ("jobb oldalt" if x > 0.65 else "középen")
                 self._moved_lines[cam.id].append(
                     f"Helyi megfigyelés: a kép {pos} régóta ugyanott álló jármű az esemény közben elhagyta a helyét "
                     f"(az {min(idx) + 1}. képen még ott van, az utolsón már nem) – valószínűleg kiállt vagy elhajtott a "
-                    f"saját területről. Ezt a képek/klip alapján ellenőrizd, és ha így van, írd le (pl. színe, merre ment).")
+                    f"saját területről. Ellenőrizd a képeken/klipen: ha az autó a végén még ott áll, akkor NEM ment el – "
+                    f"ilyenkor ezt a megjegyzést hagyd figyelmen kívül. Ha tényleg elment, írd le (szín, merre).")
                 lst = self._statics.get(cam.id, [])
                 if e in lst:
                     lst.remove(e)                  # újra kell tanulni, ha visszaáll

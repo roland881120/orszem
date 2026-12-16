@@ -286,3 +286,29 @@ def test_dog_outside_not_confirmed_no_alarm():
     app.watch.check(cam, time.time())
     assert len(models) == 2 and not any("kutya" in s for s in sent)
     assert app.watch.status()["k1"]["kutya"] == "bent"
+
+
+def test_parked_vehicle_occluded_is_not_departure():
+    app, cam, sent = _app()
+
+    class D:
+        def __init__(self, label, box):
+            self.label, self.box, self.score = label, box, 0.6
+
+    class Det:
+        name = "teszt"
+
+        def __init__(self):
+            self.seq = None
+
+        def detect(self, img):
+            return list(self.seq.pop(0) if self.seq else [D("car", (0.65, 0.55, 0.95, 1.0))])
+    det = Det()
+    app.detector = det
+    t = time.time()
+    for m in (0, 10, 25):
+        app._objects(cam, [cam.last_frame], ts=t + m * 60)
+    # ember megy el előtte: a 2. képen csonka doboz, a 3.-on nem találja – ez NEM elhajtás
+    det.seq = [[D("car", (0.65, 0.55, 0.95, 1.0))], [D("car", (0.70, 0.62, 0.95, 1.0))], []]
+    app._objects(cam, [cam.last_frame] * 3, ts=t + 30 * 60)
+    assert not app._moved_lines[cam.id]
