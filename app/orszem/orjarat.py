@@ -30,6 +30,9 @@ ellenőrzés: azt kell megmondanod, ami a képen most fennáll.
 Kérdések:
 1. A család kutyája (lásd a háttérleírást; ha nincs leírás: a telken rendszeresen látható kutya) látszik-e,
    és ha igen, a telken BELÜL van-e, vagy KÍVÜL (a kerítésen vagy kapun túl, járdán, úttesten).
+   BELÜL: a kamerához legközelebbi (saját) kerítés innenső oldalán – udvar, ház melletti betonjárda, a kukák
+   mellett, a kapu belső oldalán. KÍVÜL csak akkor, ha egyértelműen a kerítés/kapu túloldalán, az utcai járdán
+   vagy az úttesten van. Ha nem egyértelmű: "bent" helyett se "kint"-et mondj, hanem "nem_lathato".
    Más, pórázon sétáltatott idegen kutya nem a család kutyája.
 2. Nyitva áll-e valamelyik kapu (gyalogkapu vagy autós kapu). Csak akkor mondd, hogy nyitva, ha egyértelmű.
 3. Van-e azonnali veszély: a földön fekvő vagy ülve fel nem kelő ember, gyerek egyedül a medencénél, a medencén
@@ -40,6 +43,13 @@ Válasz KIZÁRÓLAG ez a JSON (magyarul):
 {"kutya": "bent|kint|nem_lathato", "kapu": "nyitva|zarva|nem_lathato", "veszely": true/false,
  "veszely_leiras": "ha van veszély: 1 mondat, mi és hol; különben üres",
  "leiras": "1 rövid mondat a kép állapotáról"}"""
+
+
+DOG_VERIFY = """Egy otthoni kamera állóképét kapod. Egy gyors ellenőrzés szerint a család kutyája KIJUTOTT a telekről.
+Nézd meg nagyon pontosan, igaz-e. A „saját kerítés” a kamerához legközelebbi kerítés. BELÜL van a kutya, ha a
+saját kerítés innenső oldalán van (udvar, ház melletti betonjárda, kukák mellett, a kapu belső oldala). KÍVÜL csak
+akkor, ha egyértelműen a kerítésen vagy kapun túl, az utcai járdán vagy az úttesten van.
+Válasz KIZÁRÓLAG JSON: {"kutya": "bent|kint|nem_lathato", "indok": "1 mondat: hol van pontosan, mihez képest"}"""
 
 
 def parse_watch(text: str) -> dict | None:
@@ -137,7 +147,30 @@ class Watch:
             log.info("[%s] Őrjárat: értelmezhetetlen válasz: %s", cam.name, (text or "")[:160])
             return None
         r["ts"], r["cost"] = now, cost
+        if r["kutya"] == "kint":
+            r = self._verify_dog(cam, b, lines, r)
         self._act(cam, img, r, now)
+        return r
+
+    def _verify_dog(self, cam, b, lines, r: dict) -> dict:
+        """„A kutya kint van” = 3-as riasztás, ezért egy erősebb modell is megnézi ugyanazt a képet."""
+        d = self.app.describer
+        model = self.wc.get("verify_model") or (self.cfg.get("llm") or {}).get("escalation_model") or None
+        try:
+            text, cost = d._gemini("\n".join(lines), [b], DOG_VERIFY, model=model)
+        except Exception as exc:
+            log.info("[%s] Őrjárat: kutya-ellenőrzés hiba (%s) – az első válasz marad", cam.name, exc)
+            return r
+        from .describe import repair_json
+        v = repair_json(text) or {}
+        k = str(v.get("kutya") or "").strip().lower()
+        r["cost"] = r.get("cost", 0) + cost
+        if k != "kint":
+            log.info("[%s] Őrjárat: „kutya kint” nem erősíthető meg (%s: %s)", cam.name, k or "?", v.get("indok", ""))
+            r["kutya"] = k if k in ("bent", "nem_lathato") else "nem_lathato"
+            r["leiras"] = (r.get("leiras") or "") + " (ellenőrizve: " + (v.get("indok") or k or "?") + ")"
+        else:
+            r["leiras"] = (v.get("indok") or r.get("leiras") or "")
         return r
 
     def _act(self, cam, img, r: dict, now: float):

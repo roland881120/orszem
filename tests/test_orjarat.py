@@ -271,3 +271,18 @@ def test_static_person_false_positive_is_learned_and_persisted():
     app._statics_save()
     app2 = M.App(app.cfg, app.config_path)
     assert app2._is_static(cam.id, "person", (0.31, 0.25, 0.35, 0.35))
+
+
+def test_dog_outside_not_confirmed_no_alarm():
+    app, cam, sent = _app()
+    answers = iter([{"kutya": "kint", "kapu": "zarva", "veszely": False, "leiras": "A kutya kint."},
+                    {"kutya": "bent", "indok": "a ház melletti járdán, a kukák mellett, a kerítésen belül"}])
+    models = []
+
+    def post(url, json=None, timeout=None, headers=None):
+        models.append(url)
+        return _resp(next(answers))
+    app.describer.session.post = post
+    app.watch.check(cam, time.time())
+    assert len(models) == 2 and not any("kutya" in s for s in sent)
+    assert app.watch.status()["k1"]["kutya"] == "bent"
