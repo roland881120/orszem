@@ -555,9 +555,17 @@ class App:
         found = []
         for ts, sd, hd, _ in s.frames:
             img = hd if hd is not None else sd
-            for d in self._detect_tiled(img):
+            dd = self._detect_tiled(img)
+            vboxes = [d.box for d in dd if d.label in ("car", "truck", "bus")]
+            for d in dd:
                 if d.label != "person" or self._is_static(cam.id, "person", d.box):
                     continue
+                bw, bh = d.box[2] - d.box[0], d.box[3] - d.box[1]
+                if any(v[0] <= d.box[0] and d.box[2] <= v[2] and v[1] <= d.box[1]
+                       and d.box[3] < v[3] - 0.25 * (v[3] - v[1]) for v in vboxes):
+                    continue                          # autóban látott „ember” (fejtámla, tükröződés) – nem kell
+                if (bh * img.shape[0]) < 0.8 * (bw * img.shape[1]) and bh < 0.06:
+                    continue                          # lapos, apró folt – nem álló/sétáló ember
                 if cam.zones.zones:
                     ax, ay = anchor_point(d.label, d.box)
                     if not any(cam.zones.by_name(z) and (cam.zones.by_name(z).own or (

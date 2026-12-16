@@ -115,7 +115,13 @@ def own_area_mask(zones: ZoneSet):
             return base
         m = np.zeros((h, w), np.uint8)
         for z in own:
-            m = cv2.bitwise_or(m, z.mask(w, h))
+            zm = z.mask(w, h)
+            if z.role == "entrance":
+                # a kapunál álló ember teste a kép síkjában a kerítés/utca fölé „lóg”: a bejárat felett egy
+                # testmagasságnyi sávban is számít a mozgás (különben a kapun belépőt a mozgásérzékelő nem veszi észre)
+                k = max(3, int(0.14 * h))
+                zm = cv2.dilate(zm, np.ones((k, 1), np.uint8), anchor=(0, 0))
+            m = cv2.bitwise_or(m, zm)
         return cv2.bitwise_and(m, base)
     return fn
 

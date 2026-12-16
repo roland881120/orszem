@@ -407,3 +407,24 @@ def test_person_closeup_crop():
     s.frames = [(time.time() - 20 + i * 3, big[::4, ::4].copy(), big, 0.01) for i in range(3)]
     out = app._person_closeups(app.cameras[0], s)
     assert 1 <= len(out) <= 2 and max(out[0][0].shape[:2]) == 640
+
+
+def test_person_inside_car_is_not_closeup():
+    import numpy as np
+    from orszem.detector import Detection
+    tmp = tempfile.mkdtemp()
+    cfg, p = _cfg(tmp)
+    app = M.App(cfg, p)
+
+    class Det:
+        name = "teszt"
+
+        def detect(self, img):
+            if img.shape[1] < 2000:
+                return []
+            return [Detection("car", 0.9, (0.60, 0.40, 0.90, 1.0)), Detection("person", 0.6, (0.75, 0.55, 0.80, 0.62))]
+    app.detector = Det()
+    s = _session(10, time.time() - 30)
+    big = np.zeros((1440, 2560, 3), np.uint8)
+    s.frames = [(time.time() - 20 + i * 3, big[::4, ::4].copy(), big, 0.01) for i in range(3)]
+    assert app._person_closeups(app.cameras[0], s) == []
