@@ -105,6 +105,12 @@ HELP.setdefault("cloud", {}).update({
     "static_person_hits": "Ha a detektor ugyanott ennyiszer „embert” lát (és legalább a lenti ideje), az álló tárgy (kút, szék, betonkeverő) – nem számít embernek.",
     "static_person_minutes": "Lásd fent: ennyi perc alatt kell ugyanott sokszor látszania. Valódi ember ritkán áll pontosan ugyanott ennyi ideig.",
 })
+SECTIONS.insert(3, ("helyszin_kezi", "Helyszínleírás (alaprajz)"))
+HELP["helyszin_kezi"] = {
+    "telek": "Az egész telek leírása (kerítés, kapuk, ház, beálló). Minden MI-hívás megkapja.",
+    "Utcafront": "Mit lát ez a kamera: mi a saját terület, hol a saját kerítés és a kapu, mi az utca/idegen. Ez a mérvadó a Gemini számára.",
+    "Udvar": "Mint fent, az Udvar kamerára. Új kamera: vedd fel a kamera nevével ugyanígy.",
+}
 HELP.setdefault("email", {})["compact_mail"] = ("Tömör levél: egy fő kép (az MI kiemelésével), az esemény rövid animációja és "
                                                "a személy nagyítása. Kikapcsolva minden állókép megy, mint régen.")
 for _k, _sec in (("recurrence_look", "cloud"), ("prefilter_tiles", "cloud"), ("closeups", "cloud"), ("notify_gate", "email"),

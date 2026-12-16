@@ -188,7 +188,7 @@ class SceneAnalyzer:
     def sc(self) -> dict:
         return self.cfg["scene"]
 
-    def due(self, cam_id: str, now: float | None = None) -> bool:
+    def due(self, cam_id: str, now: float | None = None, cam_name: str = "") -> bool:
         if not self.sc.get("enabled", True) or not self.d.available():
             return False
         now = now or time.time()
@@ -197,6 +197,8 @@ class SceneAnalyzer:
         s = self.store.load(cam_id)
         if s is None:
             return True                        # még nincs értelmezés: akár éjjel (infrás képből) is
+        if cam_name and s.get("kezi", "") != self._kezi(cam_name)[1] and self._kezi(cam_name)[0]:
+            return True                        # változott a tulajdonos leírása → újraértelmezés
         if s.get("night"):                     # éjjeli értelmezés: az első nappal pontosítjuk
             return 9 <= dt.datetime.fromtimestamp(now).hour < 15
         h = dt.datetime.fromtimestamp(now).hour
@@ -204,7 +206,13 @@ class SceneAnalyzer:
             return False
         return now - float(s.get("ts", 0)) >= float(self.sc.get("refresh_days", 7)) * 86400
 
-    def analyze(self, cam_id: str, img: np.ndarray, now: float | None = None) -> dict | None:
+    def _kezi(self, cam_name: str) -> tuple[list, str]:
+        from .config import site_lines
+        import hashlib
+        lines = site_lines(self.cfg, cam_name) if cam_name else []
+        return lines, hashlib.sha1("\n".join(lines).encode()).hexdigest()[:12]
+
+    def analyze(self, cam_id: str, img: np.ndarray, now: float | None = None, cam_name: str = "") -> dict | None:
         from .describe import _jpeg_b64
         self.last_try[cam_id] = now or time.time()
         night = not is_daylight(img)
@@ -215,6 +223,10 @@ class SceneAnalyzer:
         b = _jpeg_b64(self.d.redact(img), max(1280, int(self.d.cfg["image_max_side"])))
         facts = "Értelmezd a helyszínt ezen a képen." + (
             " Ez éjjeli, infravörös (fekete-fehér) kép – a területeket a formák alapján határold le." if night else "")
+        kl, kh = self._kezi(cam_name)
+        if kl:
+            facts += "\n\n" + "\n".join(kl) + ("\nA területeket ennek megfelelően határold le (mi a saját telek, "
+                                                "hol a saját kerítés és a kapu, mi az utca és a szomszéd).")
         system = (self.cfg.get("prompts") or {}).get("helyszin") or SCENE_SYSTEM
         try:
             if self.d.cfg["provider"] == "gemini":
@@ -232,6 +244,7 @@ class SceneAnalyzer:
         res["ts"] = now or time.time()
         res["night"] = night
         res["size"] = [int(img.shape[1]), int(img.shape[0])]
+        res["kezi"] = kh
         self.store.save(cam_id, res)
         log.info("[%s] Helyszín értelmezve: %d terület – %s", cam_id, len(res["zones"]), res["leiras"])
         return res

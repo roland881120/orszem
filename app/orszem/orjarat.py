@@ -136,6 +136,8 @@ class Watch:
         bg = self._background()
         if bg:
             lines.append(bg)
+        from .config import site_lines
+        lines += site_lines(self.cfg, cam.name)
         system = (self.cfg.get("prompts") or {}).get("orjarat") or WATCH_SYSTEM
         try:
             text, cost = d._gemini("\n".join(lines), [b], system, model=self.wc.get("model") or None)

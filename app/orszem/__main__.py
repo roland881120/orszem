@@ -389,7 +389,7 @@ class App:
             cam.engine.set_zones(cam.zones)
 
     def _scene_job(self, cam: Camera, img):
-        res = self.scene_ai.analyze(cam.id, img)
+        res = self.scene_ai.analyze(cam.id, img, cam_name=cam.name)
         if res is not None:
             self.apply_scene(cam, res)
 
@@ -467,7 +467,8 @@ class App:
             return []
 
     def _cloud_extra(self, cam: Camera, s) -> list[str]:
-        extra = self.scene_extra(cam, s.start)
+        from .config import site_lines
+        extra = site_lines(self.cfg, cam.name) + self.scene_extra(cam, s.start)
         if self.cfg["cloud"].get("day_context", True):
             try:
                 extra += self.habits.day_lines(s.start, {c.id: c.name for c in self.cameras})
@@ -1335,7 +1336,7 @@ class App:
             except Exception as exc:
                 log.warning("Őrjárat hiba: %s", exc)
             for c in self.cameras:
-                if self.scene_ai.due(c.id, now):
+                if self.scene_ai.due(c.id, now, cam_name=c.name):
                     img = self._scene_frame(c)
                     if img is not None:
                         self.scene_ai.last_try[c.id] = now

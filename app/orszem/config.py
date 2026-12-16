@@ -294,6 +294,12 @@ DEFAULTS: dict[str, Any] = {
         "gate_alert_checks": 2,           # ennyi egymást követő ellenőrzésen nyitott kapu → levél
         "repeat_minutes": 15,             # ugyanarról a riasztásról legfeljebb ennyi percenként
     },
+    # a tulajdonos saját helyszínleírása (az alaprajz alapján) – minden MI-elemzés, őrjárat és helyszín-értelmezés megkapja
+    "helyszin_kezi": {
+        "telek": 'Hosszú, keskeny telek, a rövid (délkeleti) oldala a Szent István útra néz. Körben saját kerítés. Az autós kapu és mellette a gyalogkapu a telek déli sarkán, az utcai oldalon van. A ház a telek utca felőli felén áll; a délnyugati hosszanti oldalon betonos beálló/járda fut a kaputól a hátsó udvarig (itt járnak be és ki autóval is). Hátul kert, melléképületek, üvegtetős rész. A kutya a telken belül szabadon mozog; ha a kapun vagy a kerítésen túl, az utcán látszik, az kiszökés.',
+        "Utcafront": 'A kamera a ház utca felőli sarkán van, az előkertre és az utcára néz. SAJÁT terület: a kavicsos előkert (itt parkol a kék kombi), a kép jobb oldalán a ház melletti betonjárda és a kukák, a kép jobb felső részén a sötétkék autós kapu és a gyalogkapu. A SAJÁT kerítés a zöld drótháló a kép felső harmadában. Közvetlenül mögötte keskeny járda, majd a Szent István út úttestje, parkoló autókkal. Az út TÚLOLDALÁN lévő járda, a barna/vörös kerítés és a fák már NEM a mieink – ami ott történik, az utcai esemény. A kukák és a ház melletti járda a telken BELÜL van.',
+        "Udvar": 'A kamera a hátsó udvarban van, és a ház, vagyis az utca felé néz. Középen a kerek medence, mögötte a ház terasza és bejárata. A kép jobb oldalán a betonos beálló/járda a kapuig fut: itt áll be és ki a család autóval (pl. a piros autó) – saját terület, a ki-beállás családi mozgás. Bal oldalon a barna fakerítés a szomszéd felé, mögötte a napelemes szomszéd ház – az nem a miénk. Jobb szélen a drótkerítésen túli épület a másik szomszéd. A teraszon lévő kút/szivattyú, a betonkeverő, a talicska és a székek tárgyak, nem emberek vagy járművek.',
+    },
     "prompts": {
         # Az MI-nek szóló utasítások. Üres = a beépített szöveg (admin → Haladó → MI-utasítások).
         "esemeny": "",
@@ -644,3 +650,14 @@ def camera_config(cfg: dict, cam: dict) -> dict:
         if isinstance(cam.get(key), dict):
             c[key] = _merge(cfg[key], cam[key])
     return c
+
+
+def site_lines(cfg: dict, cam_name: str) -> list[str]:
+    """A tulajdonos helyszínleírása az adott kamerához (üres, ha nincs)."""
+    hk = cfg.get("helyszin_kezi") or {}
+    out = []
+    if str(hk.get("telek") or "").strip():
+        out.append("A telek (a tulajdonos leírása): " + str(hk["telek"]).strip())
+    if str(hk.get(cam_name) or "").strip():
+        out.append(f"A(z) {cam_name} kamera képe (a tulajdonos leírása – ez a mérvadó): " + str(hk[cam_name]).strip())
+    return out
