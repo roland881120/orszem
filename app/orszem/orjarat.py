@@ -119,8 +119,10 @@ class Watch:
 
     def check(self, cam, now: float | None = None) -> dict | None:
         now = now or time.time()
-        if getattr(cam.engine, "incident", None) is not None:
-            return None                                # épp eseményt elemez – az úgyis látja
+        inc = getattr(cam.engine, "incident", None)
+        if inc is not None and now - float(getattr(inc, "start", now) or now) < 120:
+            return None                                # friss esemény – az elemzés úgyis látja; a hosszú
+                                                       # (pl. folyamatos utcai forgalom) nem akadályozhatja az őrjáratot
         img = self._frame(cam)
         if img is None:
             return None
