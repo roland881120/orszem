@@ -101,7 +101,8 @@ def parse_scene(text: str) -> dict | None:
             poly.append([round(min(1.0, max(0.0, x / 1000.0)), 4), round(min(1.0, max(0.0, y / 1000.0)), 4)])
         if len(poly) < 3 or _area(poly) < 0.004:        # túl kicsi vagy elfajult poligon
             continue
-        title = (str(a.get("nev") or "").strip()[:30] or TITLE_OF.get(typ, typ)).capitalize()
+        title = (str(a.get("nev") or "").strip()[:30] or TITLE_OF.get(typ, typ))
+        title = title[:1].upper() + title[1:]
         base = "auto_" + _slug(typ)
         seen[base] = seen.get(base, 0) + 1
         z = {"name": f"{base}_{seen[base]}", "title": title, "role": role, "polygon": poly, "auto": True}
@@ -135,6 +136,25 @@ def merge_zones(manual_zones: list, manual_masks: list, auto: dict | None,
         log.warning("Az MI helyszín-értelmezése nem használható: %s", exc)
         return list(manual_zones), list(manual_masks), False
     return out + add, list(manual_masks), bool(add)
+
+
+def curated_scene(cfg: dict, cam_name: str, scene: dict | None) -> dict | None:
+    """Ha a kamerához van alaprajz szerinti területlista, az MI-rajz helyett az él (a leírás marad)."""
+    if not (cfg.get("scene") or {}).get("use_curated", True):
+        return scene
+    cur = (cfg.get("zonak_kezi") or {}).get(cam_name)
+    if not cur:
+        return scene
+    parsed = parse_scene(json.dumps(cur, ensure_ascii=False))
+    if not parsed:
+        return scene
+    for z in parsed["zones"]:
+        z["name"] = z["name"].replace("auto_", "alap_", 1)
+    out = dict(scene or {})
+    out["zones"] = parsed["zones"]
+    out["leiras"] = out.get("leiras") or parsed.get("leiras", "")
+    out["alaprajz"] = True
+    return out
 
 
 def is_daylight(img: np.ndarray) -> bool:

@@ -55,7 +55,7 @@ def _cfg(tmp):
     raw = {"data_dir": tmp, "email": {"to_addrs": ["a@b.hu"], "enabled": True, "cooldown_seconds": 0},
            "llm": {"provider": "gemini", "gemini_api_key": "k", "escalate": False}, "analysis": {"mode": "cloud"},
            "audio": {"enabled": False}, "plates": {"enabled": False}, "clips": {"enabled": False},
-           "resources": {"guard": False}, "web": {"port": 8196},
+           "resources": {"guard": False}, "web": {"port": 8196}, "scene": {"use_curated": False},
            "faces": {"enabled": True, "known_dir": os.path.join(tmp, "known"),
                      "detector_model": os.path.join(MODELS, "face_detection_yunet_2023mar.onnx"),
                      "recognizer_model": os.path.join(MODELS, "face_recognition_sface_2021dec.onnx")},

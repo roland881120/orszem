@@ -26,7 +26,7 @@ from .engine import WEAPONS, Engine
 from .arcok import UnknownFaces, scan_faces
 from .clip import AudioRing, draw_box, encode_clip
 from .habits import Habits
-from .helyszin import SceneAnalyzer, SceneStore, merge_zones
+from .helyszin import SceneAnalyzer, SceneStore, merge_zones, curated_scene
 from .hazards import HAZARD_HU, FireWatcher, build_fire_model
 from .learning import Learner
 from .linker import Linker, link_sentence, signature
@@ -118,6 +118,7 @@ class Camera:
         self.cfg = camera_config(app.cfg, cam)
         self.id, self.name = cam["id"], cam["name"]
         self.scene_info = app.scenes.load(self.id) if app.cloud_mode else None
+        self.scene_info = curated_scene(app.cfg, self.name, self.scene_info) if app.cloud_mode else None
         zl, ml, self.auto_zones = merge_zones(cam["zones"], cam["masks"], self.scene_info,
                                               app.cfg["scene"].get("mask_street", False))
         self.zones = ZoneSet(zl, ml)
@@ -382,6 +383,7 @@ class App:
     def apply_scene(self, cam: Camera, scene: dict | None):
         """Új helyszín-értelmezés (vagy törlés) élő alkalmazása újraindítás nélkül."""
         cc = cam.cfg["camera"]
+        scene = curated_scene(self.cfg, cam.name, scene)
         cam.scene_info = scene
         zl, ml, cam.auto_zones = merge_zones(cc["zones"], cc["masks"], scene, self.cfg["scene"].get("mask_street", False))
         cam.zones = ZoneSet(zl, ml)

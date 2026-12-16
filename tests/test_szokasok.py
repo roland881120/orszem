@@ -35,6 +35,7 @@ def _cfg(tmp, **extra):
            "llm": {"provider": "gemini", "gemini_api_key": "k"}, "analysis": {"mode": "cloud"},
            "audio": {"enabled": False}, "faces": {"enabled": False}, "plates": {"enabled": False},
            "clips": {"enabled": False}, "resources": {"guard": False}, "web": {"port": 8194},
+           "scene": {"use_curated": False},
            "cameras": [{"id": "k1", "name": "Utcafront", "sub_stream": "/tmp/nincs.mp4", "use_main_stream": False}]}
     raw.update(extra)
     yaml.safe_dump(raw, open(p, "w"), allow_unicode=True)

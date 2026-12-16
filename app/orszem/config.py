@@ -254,6 +254,7 @@ DEFAULTS: dict[str, Any] = {
         "recurrence_look": False,         # ruha alapján is (alapból KI: télen mindenki sötét kabátban jár)
     },
     "scene": {
+        "use_curated": True,              # az alaprajz szerinti (kézzel rajzolt) területek az MI-rajz helyett
         # Helyszín-értelmezés: az MI egy nappali képből maga rajzolja a telek részeit, a kerítést,
         # a kerítés előtti sávot és a közterületet (helyszin.py). A kézi rajz mindig erősebb.
         "enabled": True,
@@ -300,6 +301,8 @@ DEFAULTS: dict[str, Any] = {
         "Utcafront": 'A kamera a ház utca felőli sarkán van, az előkertre és az utcára néz. SAJÁT terület: a kavicsos előkert (itt parkol a kék kombi), a kép jobb oldalán a ház melletti betonjárda és a kukák, a kép jobb felső részén a sötétkék autós kapu és a gyalogkapu. A SAJÁT kerítés a zöld drótháló a kép felső harmadában. Közvetlenül mögötte keskeny járda, majd a Szent István út úttestje, parkoló autókkal. Az út TÚLOLDALÁN lévő járda, a barna/vörös kerítés és a fák már NEM a mieink – ami ott történik, az utcai esemény. A kukák és a ház melletti járda a telken BELÜL van.',
         "Udvar": 'A kamera a hátsó udvarban van, és a ház, vagyis az utca felé néz. Középen a kerek medence, mögötte a ház terasza és bejárata. A kép jobb oldalán a betonos beálló/járda a kapuig fut: itt áll be és ki a család autóval (pl. a piros autó) – saját terület, a ki-beállás családi mozgás. Bal oldalon a barna fakerítés a szomszéd felé, mögötte a napelemes szomszéd ház – az nem a miénk. Jobb szélen a drótkerítésen túli épület a másik szomszéd. A teraszon lévő kút/szivattyú, a betonkeverő, a talicska és a székek tárgyak, nem emberek vagy járművek.',
     },
+    # a tulajdonos kézzel rajzolt területei az alaprajz alapján (az MI-rajz helyett; kézi zóna felülírja)
+    "zonak_kezi": {"Utcafront": {"teruletek": [{"tipus": "kocsibeallo", "nev": "Kavicsos előkert", "poligon": [[85, 700], [150, 630], [200, 600], [300, 545], [400, 470], [500, 395], [620, 345], [780, 345], [930, 430], [900, 560], [860, 760], [820, 1000], [150, 1000], [85, 880]]}, {"tipus": "bejarat", "nev": "Járda, kukák, kapu belül", "poligon": [[610, 300], [650, 240], [720, 200], [830, 195], [880, 240], [960, 330], [960, 440], [930, 430], [780, 345], [620, 345]]}, {"tipus": "kerites", "nev": "Saját kerítés lába", "poligon": [[70, 560], [200, 500], [300, 455], [400, 380], [500, 322], [610, 270], [650, 215], [720, 175], [830, 175], [830, 195], [720, 200], [650, 240], [610, 300], [500, 352], [400, 412], [300, 485], [200, 532], [70, 592]]}, {"tipus": "kerites_elott", "nev": "Sáv a kerítés előtt", "poligon": [[70, 560], [200, 500], [300, 455], [400, 380], [500, 322], [610, 270], [650, 215], [720, 175], [830, 175], [830, 145], [715, 145], [630, 195], [595, 240], [495, 292], [395, 348], [295, 423], [195, 468], [70, 527]]}, {"tipus": "utca", "nev": "Szent István út és túloldal", "poligon": [[0, 0], [1000, 0], [1000, 70], [880, 70], [835, 100], [830, 145], [715, 145], [630, 195], [595, 240], [495, 292], [395, 348], [295, 423], [195, 468], [70, 527], [0, 540]]}]}, "Udvar": {"teruletek": [{"tipus": "udvar", "nev": "Udvar és medence", "poligon": [[0, 560], [50, 520], [200, 470], [300, 440], [420, 430], [650, 440], [700, 520], [760, 560], [850, 1000], [0, 1000]]}, {"tipus": "bejarat", "nev": "Terasz és bejárat", "poligon": [[250, 370], [300, 330], [430, 320], [440, 180], [680, 170], [690, 330], [810, 330], [800, 440], [700, 520], [650, 440], [420, 430], [300, 440]]}, {"tipus": "kocsibeallo", "nev": "Betonos beálló a kapuig", "poligon": [[700, 520], [800, 440], [810, 330], [820, 290], [860, 290], [1000, 600], [1000, 1000], [850, 1000], [760, 560]]}, {"tipus": "kerites", "nev": "Fakerítés (szomszéd felé)", "poligon": [[0, 240], [300, 190], [300, 420], [200, 470], [50, 520], [0, 540]]}, {"tipus": "kerites", "nev": "Drótkerítés (jobb oldal)", "poligon": [[820, 200], [870, 210], [1000, 420], [1000, 600], [860, 290], [820, 290]]}, {"tipus": "szomszed", "nev": "Szomszéd házak", "poligon": [[0, 0], [290, 0], [290, 190], [0, 240]]}, {"tipus": "szomszed", "nev": "Jobb oldali szomszéd", "poligon": [[920, 100], [1000, 100], [1000, 420], [930, 320]]}]}},
     "prompts": {
         # Az MI-nek szóló utasítások. Üres = a beépített szöveg (admin → Haladó → MI-utasítások).
         "esemeny": "",
@@ -434,7 +437,7 @@ def adv_allowed(sec: str, key: str) -> bool:
     if key in OVERLAY_ALLOWED.get(sec, ()):
         return True
     d = DEFAULTS.get(sec)
-    if not isinstance(d, dict) or key not in d or sec in ("web",):
+    if not isinstance(d, dict) or key not in d or sec in ("web", "zonak_kezi"):
         return False
     if _ADV_DENY.search(key):
         return False
