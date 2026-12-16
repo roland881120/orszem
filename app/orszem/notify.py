@@ -70,8 +70,10 @@ class Mailer:
             body = body.replace(f"{{CID{i}}}", cid[1:-1])
         msg.add_alternative(body, subtype="html")
         html_part = msg.get_payload()[-1]
-        for (name, data), cid in zip(inline, cids):
-            html_part.add_related(data, maintype="image", subtype="jpeg", cid=cid, filename=name)
+        for item, cid in zip(inline, cids):
+            name, data = item[0], item[1]
+            sub = item[2] if len(item) > 2 else "jpeg"
+            html_part.add_related(data, maintype="image", subtype=sub, cid=cid, filename=name)
         for name, data in images:
             msg.add_attachment(data, maintype="image", subtype="jpeg", filename=name)
         return msg
@@ -102,7 +104,8 @@ class Mailer:
 
     # ---------------------------------------------------------------- sablonok
     def event_message(self, ev: dict, inline_jpegs: list[bytes], attach_jpegs: list[bytes] | None = None,
-                      web_url: str = "") -> EmailMessage:
+                      web_url: str = "", parts: list | None = None) -> EmailMessage:
+        """parts: [(név, bájtok, altípus, „hero”|„anim”|„small”, felirat)] – ha megadva, ez a levél képanyaga."""
         n = int(self.cfg["max_attachments"])
         inline_jpegs = inline_jpegs[:n]
         start = dt.datetime.fromtimestamp(ev["start_ts"])
@@ -120,11 +123,24 @@ class Mailer:
             lines += ["", "Rendszám(ok): " + ", ".join(ev["plates"])]
         if web_url:
             lines += ["", f"Részletek: {web_url}/event/{ev['id']}"]
-        lines += ["", "Melléklet: az esemény szempontjából releváns kameraképek."]
+        lines += ["", "Melléklet: az esemény legfontosabb képe (a többi a naplóban)." if parts else
+                  "Melléklet: az esemény szempontjából releváns kameraképek."]
         text = "\n".join(lines)
         imgs_html = "".join(
             f'<img src="cid:{{CID{i}}}" style="width:100%;max-width:640px;border-radius:6px;margin:6px 0" alt="kép {i + 1}">'
             for i in range(len(inline_jpegs)))
+        if parts:
+            out = []
+            for i, (_, _, _, kind, cap) in enumerate(parts):
+                if kind == "small":
+                    out.append(f'<div style="display:inline-block;vertical-align:top;width:48%;max-width:310px;margin:4px 1% 4px 0">'
+                               f'<img src="cid:{{CID{i}}}" style="width:100%;border-radius:6px" alt="{html.escape(cap)}">'
+                               f'<div style="color:#888;font-size:12px">{html.escape(cap)}</div></div>')
+                else:
+                    out.append(f'<div style="margin:8px 0"><img src="cid:{{CID{i}}}" style="width:100%;max-width:640px;'
+                               f'border-radius:6px" alt="{html.escape(cap)}">'
+                               + (f'<div style="color:#888;font-size:12px">{html.escape(cap)}</div>' if cap else "") + '</div>')
+            imgs_html = "".join(out)
         color = PRIO_COLOR.get(ev["priority"], "#888")
         extra = ""
         if ev.get("reason"):
@@ -144,7 +160,8 @@ class Mailer:
 {imgs_html}
 <p style="color:#888;font-size:12px">Gemini Guard v{__version__} · {'MI-elemzés' if ev.get('llm') else 'helyi elemzés'}</p>
 </body></html>"""
-        inline = [(f"elonezet_{i + 1}.jpg", b) for i, b in enumerate(inline_jpegs[:n])]
+        inline = ([(p[0], p[1], p[2]) for p in parts] if parts else
+                  [(f"elonezet_{i + 1}.jpg", b) for i, b in enumerate(inline_jpegs[:n])])
         stamp = start.strftime("%Y%m%d_%H%M")
         attach = [(f"kamera_{stamp}_{i + 1}.jpg", b) for i, b in enumerate((attach_jpegs or [])[:n])]
         return self.build(subject, text, body, images=attach, inline=inline)

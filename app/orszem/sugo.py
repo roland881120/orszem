@@ -105,6 +105,8 @@ HELP.setdefault("cloud", {}).update({
     "static_person_hits": "Ha a detektor ugyanott ennyiszer „embert” lát (és legalább a lenti ideje), az álló tárgy (kút, szék, betonkeverő) – nem számít embernek.",
     "static_person_minutes": "Lásd fent: ennyi perc alatt kell ugyanott sokszor látszania. Valódi ember ritkán áll pontosan ugyanott ennyi ideig.",
 })
+HELP.setdefault("email", {})["compact_mail"] = ("Tömör levél: egy fő kép (az MI kiemelésével), az esemény rövid animációja és "
+                                               "a személy nagyítása. Kikapcsolva minden állókép megy, mint régen.")
 for _k, _sec in (("recurrence_look", "cloud"), ("prefilter_tiles", "cloud"), ("closeups", "cloud"), ("notify_gate", "email"),
                  ("startup_mail", "email")):
     if _k in HELP.get("llm", {}):

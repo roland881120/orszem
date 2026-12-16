@@ -586,6 +586,27 @@ class App:
                 break
         return out
 
+    def _mail_parts(self, cam: Camera, s, jpgs: list, mark, closeups: list) -> list | None:
+        """Levél képanyaga: 1 fő kép (MI-kiemeléssel, ha van) + az esemény animációja + személy-nagyítások.
+        A többi állókép csak a naplóban – a levél ne legyen zsúfolt, ismétlődő képekkel."""
+        if not self.cfg["email"].get("compact_mail", True) or not jpgs:
+            return None
+        from .clip import make_gif
+        parts = [("kep.jpg", _resize_jpeg(mark if mark is not None else jpgs[0]), "jpeg", "hero",
+                  "MI-kiemeléssel" if mark is not None else "")]
+        try:
+            gif = make_gif(list(s.clip), mask=cam.zones.apply_privacy_mask)
+        except Exception as exc:
+            log.debug("GIF hiba: %s", exc)
+            gif = None
+        if gif and len(gif) < 3_500_000:
+            parts.append(("lefolyas.gif", gif, "gif", "anim", "Az esemény lefolyása"))
+        for k, (c, ts) in enumerate(closeups[:2], 1):
+            j = cv2.imencode(".jpg", c, [int(cv2.IMWRITE_JPEG_QUALITY), 82])[1].tobytes()
+            parts.append((f"nagyitas_{k}.jpg", j, "jpeg", "small",
+                          f"Nagyítás {dt.datetime.fromtimestamp(ts):%H:%M:%S}"))
+        return parts
+
     def _detect_tiled(self, img) -> list:
         """Egész kép + 2×2 átfedő csempe: a távoli, kicsi alakot (kapunál álló ember) is megtalálja,
         amit a lekicsinyített egész képen a detektor nem lát."""
@@ -895,7 +916,8 @@ class App:
             if not ok and gate_mail:
                 ok, key = True, f"kapu:{cam.id}:{gate}"
             if ok and self.mailer.allowed(key, prio, hazard=hazard, urgent=urgent):
-                msg = self.mailer.event_message(ev, [_resize_jpeg(j) for j in jpgs], jpgs, self.web_url)
+                msg = self.mailer.event_message(ev, [_resize_jpeg(j) for j in jpgs], jpgs[:1], self.web_url,
+                                                parts=self._mail_parts(cam, s, jpgs, mark, closeups))
                 if self.mailer.send(msg):
                     self.store.mark_notified(s.id)
                     sent = True

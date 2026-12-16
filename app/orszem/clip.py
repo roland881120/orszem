@@ -191,3 +191,32 @@ def draw_box(img: np.ndarray, box, label: str = "") -> np.ndarray:
         cv2.rectangle(out, (p1[0], y - th - 6), (p1[0] + tw + 8, y + 4), (40, 200, 255), -1)
         cv2.putText(out, label, (p1[0] + 4, y), cv2.FONT_HERSHEY_SIMPLEX, fs, (0, 0, 0), 2, cv2.LINE_AA)
     return out
+
+
+def make_gif(frames: list, width: int = 480, max_frames: int = 16, mask=None) -> bytes | None:
+    """Rövid animáció a levélbe (iPhone Mail, Gmail lejátssza): a klip képkockáiból, egyenletesen ritkítva."""
+    try:
+        from PIL import Image
+    except Exception:
+        return None
+    if len(frames) < 4:
+        return None
+    step = max(1, len(frames) // max_frames)
+    pick = frames[::step][:max_frames]
+    imgs = []
+    for _, j in pick:
+        im = cv2.imdecode(np.frombuffer(j, np.uint8), cv2.IMREAD_COLOR)
+        if im is None:
+            continue
+        if mask is not None:
+            im = mask(im)
+        h, w = im.shape[:2]
+        im = cv2.resize(im, (width, int(h * width / w)), interpolation=cv2.INTER_AREA)
+        imgs.append(Image.fromarray(cv2.cvtColor(im, cv2.COLOR_BGR2RGB)).quantize(colors=128, method=Image.Quantize.MEDIANCUT))
+    if len(imgs) < 4:
+        return None
+    dur = int(1000 * max(0.25, min(0.8, (pick[-1][0] - pick[0][0]) / max(1, len(pick) - 1) / 1.5)))
+    import io
+    buf = io.BytesIO()
+    imgs[0].save(buf, format="GIF", save_all=True, append_images=imgs[1:], duration=dur, loop=0, optimize=False)
+    return buf.getvalue()
