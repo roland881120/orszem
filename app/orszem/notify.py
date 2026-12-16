@@ -19,6 +19,20 @@ PRIO_HU = {0: "napló", 1: "alacsony", 2: "közepes", 3: "magas"}
 PRIO_COLOR = {0: "#888", 1: "#4a7", 2: "#d90", 3: "#d33"}
 
 
+
+def _media_note(ev: dict) -> str:
+    """A levél aljára: melyik modell döntött, és kapott-e videót (hibakereséshez, távolról is látszik)."""
+    m = ev.get("meta") or {}
+    md = m.get("media") or {}
+    out = ""
+    if m.get("modell"):
+        out += f" · {m['modell']}"
+    if md.get("klip_mp"):
+        out += f" · videó {md['klip_mp']} mp"
+    elif md.get("klip_nincs"):
+        out += f" · videó nélkül: {md['klip_nincs']}"
+    return out
+
 class Mailer:
     def __init__(self, cfg: dict):
         self.cfg = cfg["email"]
@@ -158,7 +172,7 @@ class Mailer:
  · Prioritás: <span style="color:{color}">{PRIO_HU.get(ev['priority'])}</span></p></div>
 <p style="font-size:16px;line-height:1.45">{html.escape(ev['description'])}</p>{extra}
 {imgs_html}
-<p style="color:#888;font-size:12px">Gemini Guard v{__version__} · {'MI-elemzés' if ev.get('llm') else 'helyi elemzés'}</p>
+<p style="color:#888;font-size:12px">Gemini Guard v{__version__} · {'MI-elemzés' if ev.get('llm') else 'helyi elemzés'}{html.escape(_media_note(ev))}</p>
 </body></html>"""
         inline = ([(p[0], p[1], p[2]) for p in parts] if parts else
                   [(f"elonezet_{i + 1}.jpg", b) for i, b in enumerate(inline_jpegs[:n])])

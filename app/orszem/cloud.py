@@ -419,7 +419,8 @@ def _box(k) -> dict | None:
 
 def should_escalate(r: dict) -> bool:
     """Az erősebb modell akkor nézi meg, ha levél lenne belőle, vagy veszély/gyanú merült fel."""
-    return bool(r["notify"] or r["priority"] >= 2 or r["cat"] in HAZARD_CATS or r["cat"] == "gyanus")
+    return bool(r["notify"] or r["priority"] >= 2 or r["cat"] in HAZARD_CATS or r["cat"] == "gyanus"
+                or r.get("gate") in ("be", "ki"))      # kapus be/kilépésről levél megy – az irány legyen biztos
 
 
 def resolve(text: str, tokens: dict) -> str:
@@ -507,7 +508,10 @@ class CloudAnalyzer:
                 and llm["escalation_model"] != llm.get("gemini_model") and should_escalate(r) and self.d.available()):
             hint = (f"\nElőzetes gyors értékelés (egy kisebb modelltől): kategória {r['cat']}, prioritás "
                     f"{r['priority']}, értesítés {'igen' if r['notify'] else 'nem'}, indok: {r['reason']}. "
-                    "Nézd át alaposan, és a saját önálló döntésedet add meg – ha téves riasztás, mondd ki.")
+                    "Nézd át alaposan, és a saját önálló döntésedet add meg – ha téves riasztás, mondd ki."
+                    + ("\nKÜLÖNÖSEN az irányt ellenőrizd az időbélyegek/klip sorrendjében: a ház felől megy a kapu "
+                       "felé és ki („ki”), vagy a kapun jön be a ház felé („be”)? Ha a képekből nem dönthető el, "
+                       'a "kapu" mező legyen "nincs".' if r.get("gate") else ""))
             try:
                 text2, cost2 = self.d._gemini(facts + hint, imgs, SYS, media=media, labels=labels,
                                               model=llm["escalation_model"])
