@@ -309,6 +309,7 @@ class App:
         self.cloud = C.CloudAnalyzer(cfg, self.describer, self.store)
         self.habits = Habits(cfg, self.store)
         self._statics: dict[str, list] = {}
+        self._statics_load()                   # újraindítás/frissítés után se kelljen újratanulni
         from .orjarat import Watch
         self.watch = Watch(self)
         self.unknown = UnknownFaces(cfg, cfg["data_dir"]) if (self.faces is not None and self.cloud_mode) else None
@@ -483,31 +484,66 @@ class App:
         """Volt-e mozgás a saját területen is (nem csak a kerítés előtti sávban)."""
         return "own_motion" in s.flags
 
-    def _static_match(self, cam_id: str, g: str, box, ts: float, hit: list | None = None) -> bool:
-        """Álló tárgy-memória (csak járműre): ha ugyanott legalább 20 perce többször látszott, nem számít
-        „járműnek a telken” – így a parkoló autó vagy a talicska nem enged át minden árnyékot az előszűrésen."""
-        if g != "vehicle":
-            return False
+    def _static_rule(self, g: str) -> tuple[int, float]:
         sc = self.cfg["cloud"]
-        lst = self._statics.setdefault(cam_id, [])
-        lst[:] = [e for e in lst if ts - e["last"] < float(sc.get("static_forget_hours", 6)) * 3600]
+        if g == "vehicle":
+            return 3, float(sc.get("static_minutes", 20)) * 60
+        # személy/állat: csak ha sokszor, sokáig ugyanott „látszik” (kút, szék, betonkeverő, szobor) – valódi ember ritkán
+        return int(sc.get("static_person_hits", 6)), float(sc.get("static_person_minutes", 45)) * 60
 
-        def iou(a, b):
-            ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
-            iy = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
-            inter = ix * iy
-            u = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
-            return inter / u if u > 0 else 0.0
-        best = max(lst, key=lambda e: iou(e["box"], box), default=None)
-        if best is not None and iou(best["box"], box) >= 0.6:
+    def _static_match(self, cam_id: str, g: str, box, ts: float, hit: list | None = None) -> bool:
+        """Álló tárgy-memória: ami ugyanott sokszor és sokáig látszik (parkoló autó, talicska, kút, betonkeverő,
+        szék), azt a detektor tévedésének / háttérnek vesszük – nem enged át minden árnyékot az előszűrésen."""
+        if g not in ("vehicle", "person", "animal"):
+            return False
+        lst = self._statics.setdefault(cam_id, [])
+        fh = float(self.cfg["cloud"].get("static_forget_hours", 6))
+        lst[:] = [e for e in lst if ts - e["last"] < (fh if e["n"] < 20 else max(fh, 72)) * 3600]
+        same = [e for e in lst if e.get("g", "vehicle") == g]
+        best = max(same, key=lambda e: _iou(e["box"], box), default=None)
+        self._statics_dirty = True
+        if best is not None and _iou(best["box"], box) >= 0.6:
             best["last"] = ts
             best["n"] += 1
-            ok = best["n"] >= 3 and ts - best["first"] >= float(sc.get("static_minutes", 20)) * 60
+            n_min, t_min = self._static_rule(g)
+            ok = best["n"] >= n_min and ts - best["first"] >= t_min
             if ok and hit is not None:
                 hit.append(best)
             return ok
-        lst.append({"box": tuple(box), "first": ts, "last": ts, "n": 1})
+        lst.append({"g": g, "box": tuple(box), "first": ts, "last": ts, "n": 1})
         return False
+
+    def _is_static(self, cam_id: str, g: str, box) -> bool:
+        """Csak lekérdezés (nem tanul): ismert álló tárgy-e ezen a helyen."""
+        n_min, t_min = self._static_rule(g)
+        for e in self._statics.get(cam_id, []):
+            if e.get("g", "vehicle") == g and _iou(e["box"], box) >= 0.6 and e["n"] >= n_min \
+                    and e["last"] - e["first"] >= t_min:
+                return True
+        return False
+
+    def _statics_path(self) -> str:
+        return os.path.join(self.cfg["data_dir"], "allo_targyak.json")
+
+    def _statics_load(self):
+        try:
+            with open(self._statics_path(), encoding="utf-8") as fh:
+                d = json.load(fh)
+            self._statics = {k: [dict(e, box=tuple(e["box"])) for e in v] for k, v in d.items()}
+        except Exception:
+            pass
+
+    def _statics_save(self):
+        if not getattr(self, "_statics_dirty", False):
+            return
+        self._statics_dirty = False
+        try:
+            tmp = self._statics_path() + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump({k: [dict(e, box=list(e["box"])) for e in v] for k, v in self._statics.items()}, fh)
+            os.replace(tmp, self._statics_path())
+        except Exception as exc:
+            log.debug("Álló tárgyak mentése: %s", exc)
 
     def _person_closeups(self, cam: Camera, s, perimeter: bool = False, k: int = 2) -> list:
         """Személy-nagyítások (HD kivágás) az esemény kulcsképeiből: [(kép, ts)], legfeljebb k darab."""
@@ -517,7 +553,7 @@ class App:
         for ts, sd, hd, _ in s.frames:
             img = hd if hd is not None else sd
             for d in self._detect_tiled(img):
-                if d.label != "person":
+                if d.label != "person" or self._is_static(cam.id, "person", d.box):
                     continue
                 if cam.zones.zones:
                     ax, ay = anchor_point(d.label, d.box)
@@ -605,6 +641,8 @@ class App:
         # a régóta ugyanott álló jármű az esemény közben eltűnt a helyéről → elhajtott/elmozdult (saját terület!)
         last = len(imgs) - 1
         for e, idx in seen.values():
+            if e.get("g", "vehicle") != "vehicle":
+                continue
             if last >= 1 and last not in idx and min(idx) < last:
                 x = (e["box"][0] + e["box"][2]) / 2
                 pos = "bal oldalt" if x < 0.35 else ("jobb oldalt" if x > 0.65 else "középen")
@@ -1231,6 +1269,9 @@ class App:
     def housekeeping(self):
         now = time.time()
         today = dt.date.today()
+        if now - getattr(self, "_statics_saved", 0) > 60:
+            self._statics_saved = now
+            self._statics_save()
         for c in self.cameras:
             c.housekeeping(now)
         if self._last_cleanup_day != today and dt.datetime.now().hour >= 3:

@@ -250,3 +250,24 @@ def test_parked_vehicle_leaving_is_reported():
     assert "vehicle" in objs
     lines = app._moved_lines[cam.id]
     assert lines and "elhagyta a helyét" in lines[0] and "jobb oldalt" in lines[0]
+
+
+def test_static_person_false_positive_is_learned_and_persisted():
+    app, cam, sent = _app()
+
+    class D:
+        def __init__(self, label, box):
+            self.label, self.box, self.score = label, box, 0.6
+
+    class Det:
+        name = "teszt"
+
+        def detect(self, img):
+            return [D("person", (0.31, 0.25, 0.35, 0.35))]      # a kút, amit embernek néz
+    app.detector = Det()
+    t = time.time()
+    res = [app._objects(cam, [cam.last_frame], ts=t + m * 60) for m in (0, 10, 20, 30, 40, 50, 60)]
+    assert "person" in res[0] and "person" not in res[-1]
+    app._statics_save()
+    app2 = M.App(app.cfg, app.config_path)
+    assert app2._is_static(cam.id, "person", (0.31, 0.25, 0.35, 0.35))

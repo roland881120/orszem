@@ -247,6 +247,8 @@ DEFAULTS: dict[str, Any] = {
         "day_context": True,              # az aznapi korábbi események az MI-nek (terepszemle felismerése)
         "static_minutes": 20,             # ennyi ideje ugyanott álló jármű (parkoló autó, talicska) nem számít az előszűrésnél
         "static_forget_hours": 6,
+        "static_person_hits": 6,          # „személy” ugyanott ennyiszer és …
+        "static_person_minutes": 45,      # … ennyi perc alatt → álló tárgy (kút, szék, betonkeverő), nem ember
         "recurrence_alert": 3,            # ugyanaz az idegen ennyiedszerre aznap → jelzés (arc alapján mindig)
         "recurrence_look": False,         # ruha alapján is (alapból KI: télen mindenki sötét kabátban jár)
     },

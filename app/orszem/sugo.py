@@ -101,6 +101,10 @@ HELP = {
 
 
 # a később felvett kulcsok súgója a saját szakaszába kerüljön
+HELP.setdefault("cloud", {}).update({
+    "static_person_hits": "Ha a detektor ugyanott ennyiszer „embert” lát (és legalább a lenti ideje), az álló tárgy (kút, szék, betonkeverő) – nem számít embernek.",
+    "static_person_minutes": "Lásd fent: ennyi perc alatt kell ugyanott sokszor látszania. Valódi ember ritkán áll pontosan ugyanott ennyi ideig.",
+})
 for _k, _sec in (("recurrence_look", "cloud"), ("prefilter_tiles", "cloud"), ("closeups", "cloud"), ("notify_gate", "email"),
                  ("startup_mail", "email")):
     if _k in HELP.get("llm", {}):
