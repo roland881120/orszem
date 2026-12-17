@@ -351,6 +351,11 @@ def build_facts(s: Session, zones: ZoneSet, names: list[str], night: bool, conte
     lines.append('A JSON-válaszba MINDIG tegyél egy "kapu" mezőt is: "be", ha valaki (ember, autó) a kapun át a '
                  'telekre jött; "ki", ha a telekről a kapun át kiment; egyébként "nincs". Ha ismeretlen gyerek vagy '
                  'felnőtt jön be a kapun, azt írd le pontosan (hány fő, felnőtt/gyerek, ruházat).')
+    if night:
+        lines.append("Éjjeli/infravörös kép: a köd, a pára, a reflektor fénye és a képzaj gyakran ember-szerű foltot "
+                     "mutat. Csak akkor írj személyről, ha legalább két képen/a klipen egyértelműen ember alakja "
+                     "látszik (fej, törzs, végtagok, mozgás). Ha bizonytalan, írd: „köd/képzaj, ember nem azonosítható”, "
+                     "és ne adj 2-nél magasabb prioritást.")
     own = [z.title for z in zones.zones if z.own]
     if own:
         lines.append("A saját terület részei a képen: " + ", ".join(own) + ". Ami ezeken kívül van, az nem a telek.")

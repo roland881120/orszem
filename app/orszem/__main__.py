@@ -853,6 +853,17 @@ class App:
                          + "); a helyi előszűrés " +
                          ("személyt" if person else ("járművet vagy állatot" if objs else "csak mozgást")) + " látott.",
                  "reason": "tartalék (MI nem elérhető)", "source": "fallback"}
+        # sötétben/ködben az MI néha „embert lát” a zajban: magas prioritású személy-riasztás csak akkor marad,
+        # ha a helyi detektor is látott embert (vagy arcot ismert fel). Különben bizonytalan, csak napló.
+        if (r.get("source") == "ai" and night and cc.get("night_person_confirm", True)
+                and r["cat"] in ("szemely", "gyanus", "ismeros") and r["priority"] >= 2
+                and not names and not (isinstance(objs, set) and ("person" in objs or "?" in objs)) and not closeups):
+            log.info("[%s] Éjjeli személy-riasztás helyi megerősítés nélkül → bizonytalan (%s)", cam.name, r["title"])
+            r["priority"], r["notify"] = 1, False
+            r["title"] = "Bizonytalan: " + r["title"]
+            r["text"] = (r["text"] + " (A helyi detektor egyik képen sem látott embert – sötétben/ködben ez gyakran "
+                         "téves; ezért nem riasztott.)")
+            r["gate"] = ""
         prio = r["priority"]
         hazard = r["cat"] in C.HAZARD_CATS
         if names and r["cat"] == "szemely" and prio <= 2:

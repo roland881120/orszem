@@ -434,3 +434,21 @@ def test_person_inside_car_is_not_closeup():
     big = np.zeros((1440, 2560, 3), np.uint8)
     s.frames = [(time.time() - 20 + i * 3, big[::4, ::4].copy(), big, 0.01) for i in range(3)]
     assert app._person_closeups(app.cameras[0], s) == []
+
+
+def test_night_person_alarm_needs_local_confirmation():
+    tmp = tempfile.mkdtemp()
+    cfg, p = _cfg(tmp)
+    app = M.App(cfg, p)
+    app.cameras[0].engine.is_night = lambda ts: True
+    app._person_closeups = lambda *a, **k: []
+    base = {"cat": "gyanus", "priority": 3, "notify": True, "title": "Ismeretlen személy ólálkodik",
+            "text": "Sötét ruhás alak.", "reason": "", "tag": "", "look": "", "box": None, "source": "ai"}
+    s = _session(10, time.time() - 30)
+    sent = []
+    app.mailer.send = lambda msg, retries=3: sent.append(str(msg["Subject"])) or True
+    app._objects = lambda cam, imgs, **k: set()               # a helyi detektor nem látott embert (köd)
+    app.cloud.analyze = lambda *a, **k: dict(base)
+    app.cloud_finalize(app.cameras[0], s)
+    ev = app.store.search(limit=1)[0]
+    assert not sent and ev["priority"] <= 1 and ev["title"].startswith("Bizonytalan")

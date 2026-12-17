@@ -157,6 +157,7 @@ DEFAULTS: dict[str, Any] = {
         "to_addrs": [],
         "subject_prefix": "Gemini Guard",
         "urgent_gap_seconds": 60,         # 3-as prioritású (életvédelmi) riasztások közti legkisebb szünet azonos kamerán és típusnál
+        "urgent_max_per_hour": 3,         # ugyanarról a kameráról/típusról óránként ennyi rendkívüli levél (a többi a naplóban)
         "compact_mail": True,             # levél: 1 fő kép + animáció + nagyítás (a többi kép a naplóban)
         "notify_gate": True,              # aki a kapun be- vagy kimegy: mindig levél (családtag is)
         "startup_mail": True,             # frissítés/újraindulás után rövid levél (verzió, kamerák, MI)
@@ -235,6 +236,7 @@ DEFAULTS: dict[str, Any] = {
         "prefilter_min_area": 0.03,
         "prefilter_tiles": True,          # előszűrés csempézve is (távoli, kicsi alak a kapunál)
         "closeups": True,                 # a kicsi, távoli emberről nagyított kivágás is megy az MI-nek
+        "night_person_confirm": True,     # éjjel/ködben 2+ prioritású személy-riasztáshoz a helyi detektor is lásson embert
         "departure_hint": False,          # helyi „a parkoló autó elment” jelzés az MI-nek (megbízhatatlan, alapból ki)
         "fallback_notify": True,          # ha az MI nem elérhető: éjjel személynél értesít
         "perimeter": True,                # kerítés előtti sáv figyelése (ácsorgás, benézés)

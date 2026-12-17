@@ -37,6 +37,7 @@ class Mailer:
     def __init__(self, cfg: dict):
         self.cfg = cfg["email"]
         self._sent: collections.deque = collections.deque()
+        self._urgent: dict = {}
         self._last_by_key: dict[str, float] = {}
         self._lock = threading.Lock()
 
@@ -54,6 +55,15 @@ class Mailer:
                 last = self._last_by_key.get(key, 0)
                 if now - last < float(self.cfg.get("urgent_gap_seconds", 60)):
                     return False
+                # ugyanarról a kameráról/típusról óránként legfeljebb néhány rendkívüli levél (egy téves riasztás-
+                # sorozat ne küldjön 30 levelet; a többi a naplóban van)
+                hist = self._urgent.setdefault(key, collections.deque())
+                while hist and now - hist[0] > 3600:
+                    hist.popleft()
+                if len(hist) >= int(self.cfg.get("urgent_max_per_hour", 3)):
+                    log.warning("Rendkívüli levél korlát (%s) – csak naplózás", key)
+                    return False
+                hist.append(now)
                 self._last_by_key[key] = now
                 self._sent.append(now)
                 return True
