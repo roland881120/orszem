@@ -650,6 +650,22 @@ class App:
                           f"Nagyítás {dt.datetime.fromtimestamp(ts):%H:%M:%S}"))
         return parts
 
+    @staticmethod
+    def _lamp_jump(s) -> float:
+        """Mennyit világosodott a kép az esemény alatt (0–255): a mozgásérzékelős lámpa felkapcsolása."""
+        vals = []
+        for _, j in list(s.clip)[:: max(1, len(s.clip) // 40)]:
+            im = cv2.imdecode(np.frombuffer(j, np.uint8), cv2.IMREAD_GRAYSCALE)
+            if im is not None:
+                vals.append(float(cv2.resize(im, (64, 36)).mean()))
+        if len(vals) < 3:
+            return 0.0
+        lo, jump = vals[0], 0.0
+        for v in vals[1:]:
+            jump = max(jump, v - lo)
+            lo = min(lo, v)
+        return jump
+
     def _detect_tiled(self, img) -> list:
         """Egész kép + 2×2 átfedő csempe: a távoli, kicsi alakot (kapunál álló ember) is megtalálja,
         amit a lekicsinyített egész képen a detektor nem lát."""
@@ -791,6 +807,10 @@ class App:
         # az esemény összes éles kulcsképén embert keresünk: aki a kiválasztott 3–4 képen nem (vagy csak apró) látszik,
         # arról nagyított kivágás megy az MI-nek, és az előszűrés sem dobja el
         closeups = self._person_closeups(cam, s, "kerites_elott" in s.flags) if cc.get("closeups", True) else []
+        try:
+            lamp = self._lamp_jump(s)
+        except Exception:
+            lamp = 0.0
         if closeups and isinstance(objs, set):
             objs.add("person")
         groups = self._faces(cam, s, imgs, stamps, person=bool(objs & {"person", "?"}))
@@ -830,8 +850,14 @@ class App:
                          "csak akkor vedd figyelembe, ha a nagyításon ÉS a teljes képeken is egyértelműen ember látszik. "
                          "Ha igen, döntsd el, mit csinál (a kapun jön be vagy megy ki, a telken sétál, vagy csak az "
                          "utcán halad el). Ha nem látsz embert, ne írj személyről."] if closeups else [])
+            lamp_lines = []
+            if night:
+                lamp_lines = (["A mozgásérzékelős lámpa az esemény alatt FELKAPCSOLT (valami valóban mozog a közelben)."]
+                              if lamp >= float(cc.get("lamp_jump", 25)) else
+                              ["A mozgásérzékelős lámpa az esemény alatt NEM kapcsolt fel – ha valódi ember járna az "
+                               "udvaron, felkapcsolna. Ilyenkor az ember-szerű folt szinte mindig köd/pára/képzaj."])
             r = self.cloud.analyze(s, imgs + [c for c, _ in closeups], names, night, cam.zones,
-                                   self._cloud_extra(cam, s) + face_lines + moved + cl_lines,
+                                   self._cloud_extra(cam, s) + face_lines + moved + cl_lines + lamp_lines,
                                    media=media, stamps=stamps + [t for _, t in closeups])
             if r is not None:
                 r["source"] = "ai"
@@ -857,7 +883,8 @@ class App:
         # ha a helyi detektor is látott embert (vagy arcot ismert fel). Különben bizonytalan, csak napló.
         if (r.get("source") == "ai" and night and cc.get("night_person_confirm", True)
                 and r["cat"] in ("szemely", "gyanus", "ismeros") and r["priority"] >= 2
-                and not names and not (isinstance(objs, set) and ("person" in objs or "?" in objs)) and not closeups):
+                and not names and not (isinstance(objs, set) and ("person" in objs or "?" in objs)) and not closeups
+                and lamp < float(cc.get("lamp_jump", 25))):    # a mozgásérzékelős lámpa sem kapcsolt fel
             log.info("[%s] Éjjeli személy-riasztás helyi megerősítés nélkül → bizonytalan (%s)", cam.name, r["title"])
             r["priority"], r["notify"] = 1, False
             r["title"] = "Bizonytalan: " + r["title"]

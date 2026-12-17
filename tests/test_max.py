@@ -447,7 +447,7 @@ def test_night_person_alarm_needs_local_confirmation():
     s = _session(10, time.time() - 30)
     sent = []
     app.mailer.send = lambda msg, retries=3: sent.append(str(msg["Subject"])) or True
-    app._objects = lambda cam, imgs, **k: set()               # a helyi detektor nem látott embert (köd)
+    app._objects = lambda cam, imgs, **k: {"vehicle"}        # a helyi detektor embert nem látott (köd)
     app.cloud.analyze = lambda *a, **k: dict(base)
     app.cloud_finalize(app.cameras[0], s)
     ev = app.store.search(limit=1)[0]

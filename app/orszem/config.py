@@ -236,7 +236,8 @@ DEFAULTS: dict[str, Any] = {
         "prefilter_min_area": 0.03,
         "prefilter_tiles": True,          # előszűrés csempézve is (távoli, kicsi alak a kapunál)
         "closeups": True,                 # a kicsi, távoli emberről nagyított kivágás is megy az MI-nek
-        "night_person_confirm": True,     # éjjel/ködben 2+ prioritású személy-riasztáshoz a helyi detektor is lásson embert
+        "night_person_confirm": True,     # éjjel/ködben 2+ prioritású személy-riasztáshoz a helyi detektor is lásson embert (vagy a lámpa kapcsoljon fel)
+        "lamp_jump": 25,                  # ennyi világosodás (0–255) = felkapcsolt a mozgásérzékelős lámpa
         "departure_hint": False,          # helyi „a parkoló autó elment” jelzés az MI-nek (megbízhatatlan, alapból ki)
         "fallback_notify": True,          # ha az MI nem elérhető: éjjel személynél értesít
         "perimeter": True,                # kerítés előtti sáv figyelése (ácsorgás, benézés)
