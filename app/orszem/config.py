@@ -29,6 +29,8 @@ DEFAULTS: dict[str, Any] = {
         "rtsp_transport": "tcp",
         "stream_down_alert_minutes": 10,
         "scene_check_minutes": 10,     # kamera elmozdulás (PTZ) figyelése
+        "onvif": True,                 # a kamera saját jelzései (mozgás, emberfelismerés) ONVIF-en
+        "onvif_port": 2020,            # Tapo: 2020
     },
     "clips": {"enabled": True, "pre_seconds": 4, "max_seconds": 90},
     "masks": [],
@@ -237,6 +239,7 @@ DEFAULTS: dict[str, Any] = {
         "prefilter_tiles": True,          # előszűrés csempézve is (távoli, kicsi alak a kapunál)
         "closeups": True,                 # a kicsi, távoli emberről nagyított kivágás is megy az MI-nek
         "night_person_confirm": True,     # éjjel/ködben 2+ prioritású személy-riasztáshoz a helyi detektor is lásson embert (vagy a lámpa kapcsoljon fel)
+        "tapo_confirm": True,             # éjjel a Tapo emberfelismerője erősíti meg/cáfolja a személy-riasztást
         "lamp_jump": 25,                  # ennyi világosodás (0–255) = felkapcsolt a mozgásérzékelős lámpa
         "departure_hint": False,          # helyi „a parkoló autó elment” jelzés az MI-nek (megbízhatatlan, alapból ki)
         "fallback_notify": True,          # ha az MI nem elérhető: éjjel személynél értesít

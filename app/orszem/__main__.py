@@ -149,6 +149,10 @@ class Camera:
         if app.audio_clf is not None and not app.cloud_mode:
             self.audio = AudioWatcher(app.cfg["audio"], app.audio_clf, lambda hit: app.on_audio(self, hit), name=self.name)
             self.sub.audio_sink = self.audio.feed
+        self.tapo = None
+        if cam.get("onvif", True) and (cam.get("ip") or str(cam.get("sub_stream", "")).startswith("rtsp://")):
+            from .onvif_ev import TapoEvents
+            self.tapo = TapoEvents(cam, self.name)
         self.last_fire_ts = 0.0
         self.last_frame: np.ndarray | None = None
         self.started = time.time()
@@ -163,6 +167,8 @@ class Camera:
             self.hd.start()
         if self.audio:
             self.audio.start()
+        if self.tapo:
+            self.tapo.start()
         self.thread.start()
 
     def stop(self):
@@ -171,6 +177,8 @@ class Camera:
             self.hd.stop()
         if self.audio:
             self.audio.stop()
+        if self.tapo:
+            self.tapo.stop()
 
     def _loop(self):
         while not self.app.stop_evt.is_set():
@@ -209,6 +217,7 @@ class Camera:
             "zónák": len(self.zones.zones),
             "hang": self.audio.status() if self.audio else ("ki" if not self.app.cfg["audio"]["enabled"] else "nincs modell"),
             "tanult_tiltás": self.engine.suppressed_count,
+            "tapo_jelzes": self.tapo.status() if self.tapo else "ki",
             "ok": sub_age is not None and sub_age < 60,
         }
 
@@ -811,6 +820,9 @@ class App:
             lamp = self._lamp_jump(s)
         except Exception:
             lamp = 0.0
+        tapo_people = None
+        if getattr(cam, "tapo", None) is not None and cc.get("tapo_confirm", True):
+            tapo_people = cam.tapo.people_between(s.start - 6, (s.end or s.last_motion or s.start) + 6)
         if closeups and isinstance(objs, set):
             objs.add("person")
         groups = self._faces(cam, s, imgs, stamps, person=bool(objs & {"person", "?"}))
@@ -851,6 +863,10 @@ class App:
                          "Ha igen, döntsd el, mit csinál (a kapun jön be vagy megy ki, a telken sétál, vagy csak az "
                          "utcán halad el). Ha nem látsz embert, ne írj személyről."] if closeups else [])
             lamp_lines = []
+            if tapo_people is not None:
+                lamp_lines.append("A kamera saját emberfelismerője (Tapo) az esemény alatt "
+                                  + ("EMBERT JELZETT." if tapo_people else
+                                     "NEM jelzett embert – ilyenkor az ember-szerű folt valószínűleg nem ember."))
             if night:
                 lamp_lines = (["A mozgásérzékelős lámpa az esemény alatt FELKAPCSOLT (valami valóban mozog a közelben)."]
                               if lamp >= float(cc.get("lamp_jump", 25)) else
@@ -883,7 +899,9 @@ class App:
         # ha a helyi detektor is látott embert (vagy arcot ismert fel). Különben bizonytalan, csak napló.
         if (r.get("source") == "ai" and night and cc.get("night_person_confirm", True)
                 and r["cat"] in ("szemely", "gyanus", "ismeros") and r["priority"] >= 2
-                and not names and not (isinstance(objs, set) and ("person" in objs or "?" in objs)) and not closeups
+                and not names and not tapo_people
+                and (tapo_people is False                       # a Tapo emberfelismerője dönt, ha küld jelzést
+                     or (not (isinstance(objs, set) and ("person" in objs or "?" in objs)) and not closeups))
                 and lamp < float(cc.get("lamp_jump", 25))):    # a mozgásérzékelős lámpa sem kapcsolt fel
             log.info("[%s] Éjjeli személy-riasztás helyi megerősítés nélkül → bizonytalan (%s)", cam.name, r["title"])
             r["priority"], r["notify"] = 1, False
@@ -992,7 +1010,7 @@ class App:
                                          "hd": getattr(self, "_face_scan", (0, 0))[1]},
                        "modell": r.get("model", ""), "elso": r.get("first"), "media": r.get("media") or {},
                        "arnyek": r.get("shadow"), "mi": r.get("ai_raw"), "forras": r.get("source", ""),
-                       "kapu": r.get("gate", ""),
+                       "kapu": r.get("gate", ""), "tapo_ember": tapo_people, "lampa": round(lamp, 1),
                        "koltseg_usd": round(float(r.get("cost") or 0), 5)}}
         with open(os.path.join(folder, "esemeny.json"), "w", encoding="utf-8") as fh:
             json.dump({k: v for k, v in ev.items() if k != "show_camera"}, fh, ensure_ascii=False, indent=1, default=str)

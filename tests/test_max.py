@@ -452,3 +452,32 @@ def test_night_person_alarm_needs_local_confirmation():
     app.cloud_finalize(app.cameras[0], s)
     ev = app.store.search(limit=1)[0]
     assert not sent and ev["priority"] <= 1 and ev["title"].startswith("Bizonytalan")
+
+
+def test_tapo_people_verdict_decides_at_night():
+    tmp = tempfile.mkdtemp()
+    cfg, p = _cfg(tmp)
+    app = M.App(cfg, p)
+    cam = app.cameras[0]
+    cam.engine.is_night = lambda ts: True
+    app._person_closeups = lambda *a, **k: []
+    base = {"cat": "gyanus", "priority": 3, "notify": True, "title": "Alak az udvaron",
+            "text": "Sötét alak.", "reason": "", "tag": "", "look": "", "box": None, "source": "ai"}
+
+    class T:
+        def __init__(self, v):
+            self.v = v
+
+        def people_between(self, a, b):
+            return self.v
+    for verdict, expect_mail in ((False, False), (True, True)):
+        cam.tapo = T(verdict)
+        s = _session(10, time.time() - 30)
+        s.id = f"t{verdict}"
+        sent = []
+        app.mailer.send = lambda msg, retries=3: sent.append(str(msg["Subject"])) or True
+        app.mailer._urgent.clear(); app.mailer._last_by_key.clear()
+        app._objects = lambda c, imgs, **k: {"person"}       # a helyi detektor (tévesen) embert lát
+        app.cloud.analyze = lambda *a, **k: dict(base)
+        app.cloud_finalize(cam, s)
+        assert bool(sent) == expect_mail, verdict
