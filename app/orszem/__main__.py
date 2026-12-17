@@ -674,6 +674,28 @@ class App:
                           f"Nagyítás {dt.datetime.fromtimestamp(ts):%H:%M:%S}"))
         return parts
 
+    def _one_time_cost_fix(self, tesztmod):
+        """A tulajdonos kérése (2026-12-17): tesztmód ki, napi Gemini-plafon 0,50 $. Egyszer fut le; utána az
+        adminban szabadon átállítható."""
+        flag = os.path.join(self.cfg["data_dir"], "koltseg_2026-12-17.done")
+        if os.path.exists(flag):
+            return
+        try:
+            was = bool(tesztmod.status(self.cfg))
+            if was:
+                tesztmod.stop(self.web.admin)
+            self.web.admin.save_settings({"llm": {"max_usd_per_day": 0.5}})
+            with open(flag, "w") as fh:
+                fh.write(str(time.time()))
+            log.info("Költségbeállítás: tesztmód %s, napi plafon 0,50 $", "kikapcsolva" if was else "nem futott")
+            self.pool.submit(self._safe, lambda: self.mailer.send(self.mailer.simple_message(
+                "Költségbeállítás kész",
+                ("A tesztmód kikapcsolva. " if was else "A tesztmód nem futott. ")
+                + "A napi Gemini-plafon 0,50 $; elérése után aznap csak helyi elemzés megy, másnap folytatja. "
+                  "Az adminban (MI-elemzés) bármikor átállítható.")))
+        except Exception as exc:
+            log.warning("Költségbeállítás sikertelen: %s", exc)
+
     @staticmethod
     def _check_box(box, imgs: list):
         """Az MI kiemelése arra az állóképre kerüljön, ahol a szereplő TÉNYLEG ott van: ha a megjelölt képen a
@@ -1462,6 +1484,7 @@ class App:
                 self.pool.submit(self._safe, self.unknown.purge)
         if self.cloud_mode and self.web is not None and getattr(self.web, "admin", None) is not None:
             from . import tesztmod
+            self._one_time_cost_fix(tesztmod)
             try:
                 if tesztmod.check_expiry(self.web.admin, now):
                     self.pool.submit(self._safe, lambda: self.mailer.send(self.mailer.simple_message(

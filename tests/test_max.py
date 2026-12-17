@@ -494,3 +494,32 @@ def test_ai_box_moves_to_image_where_subject_is():
     box = {"img": 0, "box": [270, 460, 560, 560]}          # az MI az 1. képre tette (ott üres)
     assert M.App._check_box(box, imgs)["img"] == 2
     assert M.App._check_box({"img": 0, "box": [700, 10, 800, 100]}, imgs) is None   # sehol nincs semmi
+
+
+def test_one_time_cost_fix():
+    tmp = tempfile.mkdtemp()
+    cfg, p = _cfg(tmp)
+    app = M.App(cfg, p)
+    saved, stopped, sent = [], [], []
+
+    class Adm:
+        def save_settings(self, d):
+            saved.append(d)
+
+    class Web:
+        admin = Adm()
+
+    class T:
+        @staticmethod
+        def status(c):
+            return {"until": 1}
+
+        @staticmethod
+        def stop(a):
+            stopped.append(1)
+    app.web = Web()
+    app.mailer.send = lambda msg, retries=3: sent.append(str(msg["Subject"])) or True
+    app._one_time_cost_fix(T)
+    app._one_time_cost_fix(T)                         # másodszor már nem fut
+    time.sleep(0.3)
+    assert stopped == [1] and saved == [{"llm": {"max_usd_per_day": 0.5}}] and len(sent) == 1
