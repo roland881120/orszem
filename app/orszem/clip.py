@@ -249,7 +249,7 @@ def _roi_crop(roi, w: int, h: int, min_frac: float = 0.45):
     return int(ax * w), int(ay * h), int((ax + f) * w), int((ay + f) * h)
 
 
-def make_gif(frames: list, width: int = 480, max_frames: int = 22, mask=None, focus=None) -> bytes | None:
+def make_gif(frames: list, width: int = 360, max_frames: int = 14, mask=None, focus=None) -> bytes | None:
     """Rövid animáció a levélbe (iPhone Mail, Gmail lejátssza): a klip legmozgalmasabb, saját területen zajló
     szakaszából (focus: saját terület maszkja), legfeljebb max_frames képkockával."""
     try:
@@ -277,7 +277,7 @@ def make_gif(frames: list, width: int = 480, max_frames: int = 22, mask=None, fo
             im = im[a[1]:a[3], a[0]:a[2]]
         h, w = im.shape[:2]
         im = cv2.resize(im, (width, int(h * width / w)), interpolation=cv2.INTER_AREA)
-        imgs.append(Image.fromarray(cv2.cvtColor(im, cv2.COLOR_BGR2RGB)).quantize(colors=128, method=Image.Quantize.MEDIANCUT))
+        imgs.append(Image.fromarray(cv2.cvtColor(im, cv2.COLOR_BGR2RGB)).quantize(colors=64, method=Image.Quantize.MEDIANCUT))
     if len(imgs) < 4:
         return None
     dur = int(1000 * max(0.3, min(0.7, (pick[-1][0] - pick[0][0]) / max(1, len(pick) - 1))))

@@ -651,13 +651,55 @@ class App:
         except Exception as exc:
             log.debug("GIF hiba: %s", exc)
             gif = None
-        if gif and len(gif) < 3_500_000:
+        if gif and len(gif) < 1_200_000:           # nagyobbat az iPhone Mail csak „koppintásra” tölt le
             parts.append(("lefolyas.gif", gif, "gif", "anim", "Az esemény lefolyása"))
-        for k, (c, ts) in enumerate(closeups[:2] if ai_person else [], 1):
+        ai_crops = []
+        b = getattr(self, "_mail_box", None)
+        if b and ai_person and b.get("_img") is not None:
+            im = b["_img"]
+            h, w = im.shape[:2]
+            y0, x0, y1, x1 = [v / 1000 for v in b["box"]]
+            cx, cy = (x0 + x1) / 2 * w, (y0 + y1) / 2 * h
+            side = max((x1 - x0) * w, (y1 - y0) * h) * 1.8
+            side = max(side, 200)
+            a = (int(max(0, cx - side / 2)), int(max(0, cy - side / 2)), int(min(w, cx + side / 2)), int(min(h, cy + side / 2)))
+            c = im[a[1]:a[3], a[0]:a[2]]
+            if c.size:
+                sc = 480.0 / max(c.shape[:2])
+                ai_crops.append((cv2.resize(c, (int(c.shape[1] * sc), int(c.shape[0] * sc)),
+                                            interpolation=cv2.INTER_CUBIC), s.start))
+        for k, (c, ts) in enumerate(ai_crops, 1):
             j = cv2.imencode(".jpg", c, [int(cv2.IMWRITE_JPEG_QUALITY), 82])[1].tobytes()
             parts.append((f"nagyitas_{k}.jpg", j, "jpeg", "small",
                           f"Nagyítás {dt.datetime.fromtimestamp(ts):%H:%M:%S}"))
         return parts
+
+    @staticmethod
+    def _check_box(box, imgs: list):
+        """Az MI kiemelése arra az állóképre kerüljön, ahol a szereplő TÉNYLEG ott van: ha a megjelölt képen a
+        dobozban ugyanaz látszik, mint a többin (üres háttér), átrakjuk oda, ahol a terület leginkább eltér;
+        ha sehol sem tér el, a kiemelés elmarad (jobb nincs, mint rossz helyen)."""
+        if not box or not imgs or len(imgs) < 2:
+            return box
+        y0, x0, y1, x1 = [v / 1000 for v in box["box"]]
+
+        def reg(im):
+            h, w = im.shape[:2]
+            r_ = im[int(y0 * h):max(int(y0 * h) + 2, int(y1 * h)), int(x0 * w):max(int(x0 * w) + 2, int(x1 * w))]
+            return cv2.resize(cv2.cvtColor(r_, cv2.COLOR_BGR2GRAY), (32, 32)).astype(np.float32)
+        try:
+            regs = [reg(im) for im in imgs]
+        except Exception:
+            return box
+        med = np.median(np.stack(regs), axis=0)
+        diffs = [float(np.mean(np.abs(g - med))) for g in regs]
+        i = box["img"] if 0 <= box["img"] < len(imgs) else 0
+        if diffs[i] >= 10:
+            return box
+        j = int(np.argmax(diffs))
+        if diffs[j] >= 10:
+            return dict(box, img=j)
+        return None
 
     @staticmethod
     def _lamp_jump(s) -> float:
@@ -965,7 +1007,9 @@ class App:
         os.makedirs(folder, exist_ok=True)
         q = [int(cv2.IMWRITE_JPEG_QUALITY), 85]
         jpgs, paths = [], []
-        box = r.get("box")
+        self._mail_box = None
+        box = self._check_box(r.get("box"), imgs)
+        r["box"] = box
         mark = None
         for i, img in enumerate(imgs, 1):
             j = cv2.imencode(".jpg", img, q)[1].tobytes()
@@ -976,6 +1020,7 @@ class App:
             paths.append(p)
             if box and box["img"] == i - 1:
                 mark = cv2.imencode(".jpg", draw_box(img, box["box"]), q)[1].tobytes()
+                self._mail_box = dict(box, _img=img)
         for i, img in enumerate(imgs):              # elemzőképek: zónák + előszűrés + MI-kiemelés
             try:
                 an = self._analysis_image(cam, img, dets, i, box)

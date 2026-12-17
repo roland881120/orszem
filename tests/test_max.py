@@ -198,6 +198,9 @@ def test_highlight_saved_first_and_clip_stored():
     cfg, p = _cfg(tmp)
     app = M.App(cfg, p)
     s = _session(12)
+    f0 = s.frames[0][1].copy()
+    f0[60:250, 100:300] = 240                                  # a szereplő az első képen
+    s.frames[0] = (s.frames[0][0], f0, None, 0.1)
     res = {"cat": "szemely", "priority": 2, "notify": True, "title": "Idegen a kapunál", "text": "Valaki csönget.",
            "reason": "", "tag": "férfi", "look": "", "box": {"img": 0, "box": [100, 100, 800, 500]}}
     real = app.cloud.analyze
@@ -481,3 +484,13 @@ def test_tapo_people_verdict_decides_at_night():
         app.cloud.analyze = lambda *a, **k: dict(base)
         app.cloud_finalize(cam, s)
         assert bool(sent) == expect_mail, verdict
+
+
+def test_ai_box_moves_to_image_where_subject_is():
+    import numpy as np
+    base = np.full((360, 640, 3), 100, np.uint8)
+    imgs = [base.copy() for _ in range(4)]
+    imgs[2][100:200, 300:350] = 230                       # a szereplő csak a 3. képen van ott
+    box = {"img": 0, "box": [270, 460, 560, 560]}          # az MI az 1. képre tette (ott üres)
+    assert M.App._check_box(box, imgs)["img"] == 2
+    assert M.App._check_box({"img": 0, "box": [700, 10, 800, 100]}, imgs) is None   # sehol nincs semmi
